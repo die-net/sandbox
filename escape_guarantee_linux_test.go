@@ -661,12 +661,10 @@ func sc(nr uintptr, a ...uintptr) error {
 // it under a level that allows some of them, to show the check then fails, so
 // a call that gets through must leave the process as it was. The calls run on
 // a thread of their own, which then takes a signal, as Go's preemption sends
-// one. A thread a call left traced would stop there for good. Its tracer is
-// pid 1, whose wait4 reports the stop under the thread's own id
-// (eligible_child in kernel/exit.c reports a tracee whatever the flags), and
-// pid 1 skips it as an orphan's and never resumes it. The check would hang
-// instead of failing. The thread isn't the process's first, whose stop pid 1
-// would take for the command's exit.
+// one. A thread a call left traced stops there, with pid 1 as its tracer,
+// until pid 1 detaches it (detach in stage_linux.go). Before pid 1 did, the
+// stop hung the check, or, on the process's first thread, pid 1 took it for
+// the command's exit.
 func escSeccomp(e *escT, args []string) {
 	onOtherThread(func() {
 		seccompCalls(e, Kernel(args[0]))

@@ -280,14 +280,55 @@ func reaperStage(opts stageOptions) (int, error) {
 		if err != nil {
 			return 0, fmt.Errorf("wait: %w", err)
 		}
-		if pid != child.Pid {
-			continue
-		}
-		if ws.Signaled() {
+		switch {
+		case ws.Stopped():
+			if err := detach(pid, ws.StopSignal()); err != nil {
+				return 0, err
+			}
+		case pid != child.Pid:
+			// An orphan, reaped.
+		case ws.Signaled():
 			return 128 + int(ws.Signal()), nil
+		case ws.Exited():
+			return ws.ExitStatus(), nil
 		}
-		return ws.ExitStatus(), nil
 	}
+}
+
+// detach lets go of thread tid, which wait4 reported stopped by sig. pid 1
+// never traces, so the thread is one that made pid 1 its tracer with
+// PTRACE_TRACEME, a thread of the command or of an orphan, whose parent is
+// pid 1, or one such a thread cloned with CLONE_PTRACE, which gets the same
+// tracer and starts with a SIGSTOP (ptrace_init_task in
+// include/linux/ptrace.h). Without WUNTRACED, wait4 reports the stop only of a tracee
+// (wait_task_stopped in kernel/exit.c), and reports it whichever thread it is
+// (eligible_child), under the thread's own id. Left alone, the thread would
+// stay stopped for good. Detaching hands sig back, so a signal that stopped
+// it at delivery is delivered as if it had never been traced. In a group
+// stop the kernel ignores sig (do_jobctl_trap in kernel/signal.c), and the
+// thread stays in the stop, as it would untraced. The SIGTRAP that execve
+// sends a thread traced this way (ptrace_event in include/linux/ptrace.h) is
+// handed back like any other. execve has reset the handlers, so it ends the
+// process unless SIGTRAP is ignored or blocked. The SIGSTOP a CLONE_PTRACE
+// child starts with is handed back too, and stops it.
+//
+// Only the tracer's own thread may detach (ptrace_check_attach in
+// kernel/ptrace.c), and the tracer is the thread that is the tracee's
+// parent: the one that started the command, or, for an orphan, the
+// namespace's child reaper. pid 1's first thread is both. The reaper starts
+// the command from it, since the reaper runs inside role.go's init, which Go
+// runs on that thread (main in runtime/proc.go). And it
+// is the child reaper: the first stage's exec leaves pid 1 with that one
+// thread (de_thread in fs/exec.c), and find_child_reaper in kernel/exit.c
+// moves the reaper to it when the thread that was the reaper exits. ESRCH
+// means the thread was killed after wait4 reported it, and wait4 reports
+// its exit next.
+func detach(tid int, sig unix.Signal) error {
+	_, _, errno := unix.Syscall6(unix.SYS_PTRACE, unix.PTRACE_DETACH, uintptr(tid), 0, uintptr(sig), 0, 0)
+	if errno != 0 && errno != unix.ESRCH {
+		return fmt.Errorf("detach the traced thread %d: %w", tid, errno)
+	}
+	return nil
 }
 
 // receiveSettings reads the settings from the control socket, fd, in as many

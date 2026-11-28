@@ -20,6 +20,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -42,6 +43,7 @@ func registerAPIModes() {
 	escChecks["fill-scratch"] = fillScratch
 	childModes["self-hello"] = func(args []string) int { fmt.Println("hello from", strings.Join(args, " ")); return 0 }
 	escChecks["hostname"] = func(*escT, []string) { h, _ := os.Hostname(); fmt.Println(h) }
+	escChecks["traceme"] = tracemeCheck
 }
 
 // escRunMode runs Run on the Spec in args[0], as a process that does nothing
@@ -691,6 +693,184 @@ func TestAPIWaitStatus(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A thread that makes pid 1 its tracer with PTRACE_TRACEME, which KernelOpen
+// allows, is let go when a signal stops it, and gets the signal. A stop of
+// the command's first thread is not its exit, and a stopped thread of the
+// command or of an orphan is not left stopped. Each case runs the command
+// on to a status of 0, so a stop taken for an exit shows as another status,
+// and a thread left stopped as a hang the context ends.
+func TestAPIWaitLetsGoOfTracedThreads(t *testing.T) {
+	t.Parallel()
+	for _, which := range []string{"first", "other", "orphan"} {
+		t.Run(which, func(t *testing.T) {
+			t.Parallel()
+			// Only a thread left stopped reaches this. The check takes
+			// well under a second.
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			c, _, stderr := escCmd(ctx, t, Spec{Kernel: KernelOpen}, "esc", "traceme", which)
+			if err := c.Start(); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.Wait(); err != nil {
+				t.Errorf("Wait = %v, with the context %v, want success\n%s", err, context.Cause(ctx), stderr)
+			}
+		})
+	}
+}
+
+// The main goroutine of a traceme check stays on the process's first
+// thread, as the package's init keeps the reaper there. The "first" case
+// runs there, and every other goroutine that locks a thread gets another.
+// The check runs from TestMain, after Go has let the main goroutine off that
+// thread, so the lock is taken by a package-level initializer, which Go runs
+// on it (main in runtime/proc.go, and go doc runtime.LockOSThread).
+var _ = lockTracemeThread()
+
+// lockTracemeThread locks the main goroutine to its thread for a run of the
+// test binary as a traceme check. It returns nothing of use, since it exists
+// for its effect.
+func lockTracemeThread() bool {
+	if len(os.Args) > 2 && os.Args[1] == "esc" && os.Args[2] == "traceme" {
+		runtime.LockOSThread()
+	}
+	return true
+}
+
+// tracemeCheck stops a thread that pid 1 traces, and checks that it goes on.
+// args[0] is which: "first", the command's first thread; "other", another
+// thread of the command; or "orphan", a thread of a process pid 1 adopted,
+// which tracemeOrphan starts. "orphan-middle" and "orphan-grand" are the
+// processes it starts.
+func tracemeCheck(e *escT, args []string) {
+	switch args[0] {
+	case "first":
+		if unix.Gettid() != unix.Getpid() {
+			e.failf("the check is on thread %d, not the first, %d", unix.Gettid(), unix.Getpid())
+			return
+		}
+		tracedSignal(e)
+	case "other":
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			// The main goroutine holds the first thread, so this one is
+			// another. It's never unlocked, so the thread ends with the
+			// goroutine, whatever pid 1 left it as.
+			runtime.LockOSThread()
+			tracedSignal(e)
+		}()
+		<-done
+	case "orphan":
+		tracemeOrphan(e)
+	case "orphan-middle":
+		tracemeOrphanMiddle(e)
+	case "orphan-grand":
+		tracemeOrphanGrand(e)
+	default:
+		e.failf("no such case %q", args[0])
+	}
+}
+
+// tracedSignal makes pid 1 the tracer of the calling thread, which is locked
+// to its goroutine and is pid 1's child. It then sends the thread SIGUSR1,
+// which stops it before delivery until its tracer lets it go. It checks that
+// the signal then reaches the thread, and that pid 1 traces it no more.
+func tracedSignal(e *escT) {
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, unix.SIGUSR1)
+	defer signal.Stop(sigs)
+	if _, _, errno := unix.Syscall(unix.SYS_PTRACE, unix.PTRACE_TRACEME, 0, 0); errno != 0 {
+		e.failf("PTRACE_TRACEME: %v", errno)
+		return
+	}
+	// tgkill delivers the signal to this thread on its way back, so the
+	// thread has stopped and gone on by the time it returns.
+	e.is("signal the traced thread", unix.Tgkill(unix.Getpid(), unix.Gettid(), unix.SIGUSR1))
+	<-sigs
+	status, err := os.ReadFile("/proc/thread-self/status")
+	if err != nil {
+		e.failf("read the thread's status: %v", err)
+		return
+	}
+	for line := range strings.Lines(string(status)) {
+		if tracer, ok := strings.CutPrefix(line, "TracerPid:"); ok && strings.TrimSpace(tracer) != "0" {
+			e.failf("the thread is still traced: %s", strings.TrimSpace(line))
+		}
+	}
+}
+
+// tracemeOrphan starts a process that starts tracemeOrphanGrand and exits,
+// so that pid 1 adopts the grandchild. The grandchild writes "ok" on the
+// pipe it gets as descriptor 3 once it has gone on from its stop, and this
+// reads the pipe until it closes.
+func tracemeOrphan(e *escT) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		e.failf("pipe: %v", err)
+		return
+	}
+	defer r.Close()
+	middle := exec.CommandContext(context.Background(), "/proc/self/exe", "esc", "traceme", "orphan-middle")
+	middle.ExtraFiles = []*os.File{w}
+	middle.Stderr = os.Stderr
+	err = middle.Run()
+	_ = w.Close()
+	if err != nil {
+		e.failf("the middle process: %v", err)
+		return
+	}
+	got, err := io.ReadAll(r)
+	if err != nil || string(got) != "ok" {
+		e.failf("the orphan wrote %q, %v, want ok", got, err)
+	}
+}
+
+// tracemeOrphanMiddle starts the grandchild, waits until it has asked for a
+// signal when its parent dies, and returns, which exits.
+func tracemeOrphanMiddle(e *escT) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		e.failf("pipe: %v", err)
+		return
+	}
+	defer r.Close()
+	grand := exec.CommandContext(context.Background(), "/proc/self/exe", "esc", "traceme", "orphan-grand")
+	grand.ExtraFiles = []*os.File{os.NewFile(3, "result"), w}
+	grand.Stderr = os.Stderr
+	err = grand.Start()
+	_ = w.Close()
+	if err != nil {
+		e.failf("start the grandchild: %v", err)
+		return
+	}
+	// EOF, when the grandchild closes its end.
+	_, _ = io.Copy(io.Discard, r)
+}
+
+// tracemeOrphanGrand waits until pid 1 is its parent, then runs
+// tracedSignal, and writes "ok" on descriptor 3 if it found nothing wrong.
+func tracemeOrphanGrand(e *escT) {
+	deaths := make(chan os.Signal, 1)
+	signal.Notify(deaths, unix.SIGUSR2)
+	// The kernel sends it each time the process is moved to another
+	// parent (forget_original_parent in kernel/exit.c), which may first be
+	// another thread of the exiting one.
+	if err := unix.Prctl(unix.PR_SET_PDEATHSIG, uintptr(unix.SIGUSR2), 0, 0, 0); err != nil {
+		e.failf("PR_SET_PDEATHSIG: %v", err)
+		return
+	}
+	// Closing it tells the middle process to exit.
+	_ = os.NewFile(4, "ready").Close()
+	for unix.Getppid() != 1 {
+		<-deaths
+	}
+	tracedSignal(e)
+	if !e.failed {
+		_, _ = os.NewFile(3, "result").WriteString("ok")
+	}
 }
 
 // Hostname: the sandbox's own, "sandbox" when empty.
