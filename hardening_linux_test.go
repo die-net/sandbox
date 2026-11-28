@@ -142,6 +142,7 @@ func escTTYMode(args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
+	c.Env = testEnv()
 	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := c.Start(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -527,6 +528,7 @@ func escKeysMode(args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
+	c.Env = testEnv()
 	c.Stdout, c.Stderr = os.Stdout, os.Stderr
 	if err := c.Start(); err != nil {
 		fmt.Fprintln(os.Stderr, err)

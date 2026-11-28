@@ -71,12 +71,6 @@ const stageNoKillEnv = "SANDBOX_TEST_STAGE_NO_KILL"
 // scan (16 scans in 300 ms, 10 runs of 10).
 const stageNoKillGiveUp = 500 * time.Millisecond
 
-// noRaceExitSleep, in a sandbox's environment, stops a stage or command built
-// with -race from sleeping a second as it exits (GORACE's atexit_sleep_ms),
-// which the tests that bound how long Wait takes would count as the
-// teardown's.
-const noRaceExitSleep = "GORACE=atexit_sleep_ms=0"
-
 // stageFdDirEnv, in the same place, holds the directory the stage lists its
 // descriptors from in place of /dev/fd, so that a test can make the listing
 // fail.
@@ -168,6 +162,8 @@ func TestMain(m *testing.M) {
 			os.Exit(mode(os.Args[2:]))
 		}
 	}
+	// Only for the tests' process: a child mode prints its own environment.
+	noRaceExitSleepForChildren()
 	os.Exit(m.Run())
 }
 
@@ -231,8 +227,8 @@ func (r result) String() string {
 }
 
 // execute starts c, waits for it, and returns how it ended. The sandbox's
-// environment is what the Cmd's Env holds, or the shell's PATH if it holds
-// nothing.
+// environment is what the Cmd's Env holds, or the shell's PATH (testEnv) if it
+// holds nothing.
 func execute(t testing.TB, c *Cmd) result {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
@@ -243,7 +239,7 @@ func execute(t testing.TB, c *Cmd) result {
 		c.Stderr = &stderr
 	}
 	if c.Env == nil {
-		c.Env = []string{shellPath}
+		c.Env = testEnv(shellPath)
 	}
 	if err := c.Start(); err != nil {
 		t.Fatalf("start: %v", err)
@@ -348,7 +344,8 @@ func registerEscMode() {
 }
 
 // escCmd returns a Cmd, made by Command, that runs this binary in a sandbox
-// from spec as `esc check args...`. An empty Home is a fresh directory.
+// from spec as `esc check args...`, with the shell's PATH (testEnv). An empty
+// Home is a fresh directory.
 func escCmd(ctx context.Context, t testing.TB, spec Spec, check string, args ...string) *Cmd {
 	t.Helper()
 	if spec.Home == "" {
@@ -359,6 +356,7 @@ func escCmd(ctx context.Context, t testing.TB, spec Spec, check string, args ...
 	if err != nil {
 		t.Fatalf("command: %v", err)
 	}
+	c.Env = testEnv(shellPath)
 	return c
 }
 

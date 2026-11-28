@@ -38,7 +38,7 @@ func TestTeardownOneScanInTheStageAndNoneInTheCaller(t *testing.T) {
 		// The stage is this test binary, and one built with -race sleeps a second
 		// as it exits, for races to be reported, which over 50 runs or more is most
 		// of a minute. Other tests' stages keep the sleep.
-		c.Env = []string{noRaceExitSleep}
+		c.Env = testEnv()
 		if err := c.Start(); err != nil {
 			t.Fatal(err)
 		}
@@ -74,7 +74,7 @@ func TestTeardownLingeringZombie(t *testing.T) {
 	// The zombie is a child of this process, which is no member, so a scan would
 	// excuse it at once (TestRealScanExcusesAZombieOfANonMember). Its parent is
 	// hidden from the stage's scan, to leave what the scan remembers.
-	c.Env = []string{shellPath, stageOrphanZombieEnv + "=" + strconv.Itoa(z)}
+	c.Env = testEnv(shellPath, stageOrphanZombieEnv+"="+strconv.Itoa(z))
 	start := time.Now()
 	if err := c.Start(); err != nil {
 		t.Fatal(err)
@@ -109,7 +109,7 @@ func TestTeardownStageKilledMidTeardown(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		c.Env = []string{shellPath}
+		c.Env = testEnv(shellPath)
 		c.Stdout = &syncBuffer{} // the chain holds it open, so Wait waits for the chain
 		if err := c.Start(); err != nil {
 			t.Fatal(err)

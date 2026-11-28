@@ -74,6 +74,7 @@ func TestStartEndsWhenBubblewrapLeavesAChild(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			c.Env = testEnv()
 			var stdout bytes.Buffer
 			c.Stdout = &stdout
 			started := make(chan error, 1)
@@ -165,6 +166,7 @@ func TestStartRefusesAnArgvTooLong(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	c.Env = testEnv()
 	if err := c.Start(); err == nil || !strings.Contains(err.Error(), "argument list too long") {
 		t.Errorf("Start = %v, want E2BIG", err)
 		if err == nil {
@@ -241,7 +243,7 @@ func TestStartSucceedsWhenTheCommandEndsTheSandboxAtOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.Env = []string{"PATH=/usr/bin:/bin", stageStallAfterStartEnv + "=1"}
+	c.Env = testEnv("PATH=/usr/bin:/bin", stageStallAfterStartEnv+"=1")
 	started := make(chan error, 1)
 	go func() { started <- c.Start() }()
 	select {

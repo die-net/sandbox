@@ -106,7 +106,7 @@ go test ./...
 go test -race ./...
 ```
 
-`go test -race` is slow, since every sandbox starts a race-built binary. Read [the host-safety rules](#host-safety-on-macos) before changing or adding a darwin test.
+`go test -race` is slower, since every sandbox starts a race-built binary. A race-built binary also sleeps a second as it exits (`GORACE`'s `atexit_sleep_ms`), which cost every sandbox a second or more, so the tests put `GORACE=atexit_sleep_ms=0` in the environment of every sandbox and child they start (`testEnv`, and `TestMain` for the children that inherit the test's own). A race is still reported when it happens, and the exit status is still 66. Read [the host-safety rules](#host-safety-on-macos) before changing or adding a darwin test.
 
 ### Parallel tests
 

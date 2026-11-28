@@ -145,7 +145,8 @@ func escBinary(t testing.TB) (exe, dir string) {
 }
 
 // escCmd returns a Cmd, made by Command, that runs this binary in a sandbox
-// from spec as `mode args...`. An empty Home is a fresh directory.
+// from spec as `mode args...`, with testEnv. An empty Home is a fresh
+// directory.
 func escCmd(ctx context.Context, t *testing.T, spec Spec, mode string, args ...string) (*Cmd, *syncBuffer, *syncBuffer) {
 	t.Helper()
 	exe, dir := escBinary(t)
@@ -158,6 +159,7 @@ func escCmd(ctx context.Context, t *testing.T, spec Spec, mode string, args ...s
 	if err != nil {
 		t.Fatal(err)
 	}
+	c.Env = testEnv()
 	stdout, stderr := &syncBuffer{}, &syncBuffer{}
 	c.Stdout, c.Stderr = stdout, stderr
 	return c, stdout, stderr
@@ -325,6 +327,7 @@ func escHostMode(args []string) int {
 		fmt.Fprintln(os.Stderr, "command:", err)
 		return 2
 	}
+	c.Env = testEnv()
 	c.Stdout, c.Stderr = os.Stdout, os.Stderr
 	if sc.between != nil {
 		if err := sc.between(); err != nil {
@@ -1389,6 +1392,7 @@ func escParentMode(args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
+	c.Env = testEnv()
 	c.Stdout, c.Stderr = os.Stdout, os.Stderr
 	if err := c.Start(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -2049,6 +2053,7 @@ func TestEscapeStartRefusesLayouts(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Command: %v", err)
 			}
+			c.Env = testEnv()
 			err = c.Start()
 			if err == nil {
 				_ = c.run.lifeline.Close()
@@ -2146,6 +2151,7 @@ func TestEscapePlantedLink(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			c.Env = testEnv()
 			if err := c.Start(); err == nil {
 				_ = c.run.lifeline.Close()
 				_ = c.Wait()

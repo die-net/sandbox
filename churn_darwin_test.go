@@ -156,7 +156,7 @@ func TestChurnNormalTeardownLatency(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			c.Env = []string{shellPath}
+			c.Env = testEnv(shellPath)
 			start := time.Now()
 			if err := c.Start(); err != nil {
 				t.Fatal(err)

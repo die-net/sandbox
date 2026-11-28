@@ -150,6 +150,7 @@ func leakMode(args []string) (code int) {
 		if err != nil {
 			return fail("Command: %v", err)
 		}
+		c.Env = testEnv()
 		err = c.Start()
 		if err == nil {
 			_ = c.run.lifeline.Close()
@@ -175,6 +176,7 @@ func leakMode(args []string) (code int) {
 		if err != nil {
 			return fail("Command: %v", err)
 		}
+		c.Env = testEnv()
 		cancel()
 		before, fds = children(), fdCount()
 		if err := c.Start(); err == nil {
@@ -194,6 +196,7 @@ func leakMode(args []string) (code int) {
 		if err != nil {
 			return fail("Command: %v", err)
 		}
+		c.Env = testEnv()
 		before, fds = children(), fdCount()
 		if err := c.Start(); err == nil {
 			_ = c.Wait()
@@ -627,7 +630,7 @@ func TestAPICommandLookup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.Env = []string{"PATH=/usr/bin:/bin"}
+	c.Env = testEnv("PATH=/usr/bin:/bin")
 	if err := c.Start(); err != nil {
 		t.Fatalf("with PATH: %v", err)
 	}
@@ -639,6 +642,7 @@ func TestAPICommandLookup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	c.Env = testEnv()
 	if err := c.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -686,6 +690,7 @@ func TestAPIWaitStatus(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		c.Env = testEnv()
 		if err := c.Start(); err == nil || !strings.Contains(err.Error(), "exec format error") {
 			t.Errorf("Start = %v, want the exec's error", err)
 			if err == nil {
@@ -1314,6 +1319,7 @@ func TestAPIRegisterFlags(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		c.Env = testEnv()
 		var stderr bytes.Buffer
 		c.Stderr = &stderr
 		if err := c.Start(); err != nil {
@@ -1589,6 +1595,7 @@ func TestAPISelfPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	c.Env = testEnv()
 	var stdout, stderr bytes.Buffer
 	c.Stdout, c.Stderr = &stdout, &stderr
 	if err := c.Start(); err != nil {
@@ -1659,6 +1666,7 @@ func TestAPIConcurrent(t *testing.T) {
 				errs <- err
 				return
 			}
+			c.Env = testEnv()
 			if err := c.Start(); err != nil {
 				errs <- fmt.Errorf("sandbox %d: %w", i, err)
 				return

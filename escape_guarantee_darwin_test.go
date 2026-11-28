@@ -939,6 +939,7 @@ func TestEscapePlantedLink(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	c.Env = testEnv()
 	if err := c.Start(); err == nil || !strings.Contains(err.Error(), "link") {
 		t.Errorf("Start with a home through the planted link = %v", err)
 	}
@@ -946,6 +947,7 @@ func TestEscapePlantedLink(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	c.Env = testEnv()
 	if err := c.Start(); err == nil || !strings.Contains(err.Error(), "link") {
 		t.Errorf("Start with a write path through the planted link = %v", err)
 	}
@@ -1019,6 +1021,7 @@ func TestEscapeStartRefusesLayouts(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			c.Env = testEnv()
 			if err := c.Start(); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("Start = %v, want an error with %q", err, tc.want)
 			}
@@ -1110,6 +1113,7 @@ func TestEscapeProfileQuoting(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		c.Env = testEnv()
 		if err := c.Start(); err == nil || !strings.Contains(err.Error(), "control character") {
 			t.Errorf("Start with a newline in a path = %v", err)
 		}
@@ -1193,7 +1197,7 @@ func TestEscapeSignalsStayInside(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd.Env = []string{}
+	cmd.Env = testEnv()
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
@@ -1247,7 +1251,7 @@ func TestGapProcessEnvironment(t *testing.T) {
 	t.Parallel()
 	dir := realTemp(t)
 	cmd := exec.CommandContext(t.Context(), self(t), "canary", dir) //nolint:gosec // G204: the test binary or a tool the test names, run as the test's own child.
-	cmd.Env = []string{"SANDBOX_GAP_SECRET=hunter2-gap"}
+	cmd.Env = testEnv("SANDBOX_GAP_SECRET=hunter2-gap")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -1321,7 +1325,7 @@ func registerEscParent() {
 			fmt.Fprintln(os.Stderr, err)
 			return 99
 		}
-		c.Env = []string{}
+		c.Env = []string{} // empty, as a caller's own may be, which the test checks
 		if err := c.Start(); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			return 99

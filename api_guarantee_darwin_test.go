@@ -188,7 +188,7 @@ func TestAPICommandStartsNothingAndCopies(t *testing.T) {
 	if _, err := os.Stat(marker); err == nil {
 		t.Fatal("Command ran the command")
 	}
-	c.Env = []string{shellPath}
+	c.Env = testEnv(shellPath)
 	if err := c.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +229,7 @@ func TestAPIStartErrors(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Command: %v", err)
 			}
-			c.Env = []string{shellPath}
+			c.Env = testEnv(shellPath)
 			err = c.Start()
 			if tc.want == "" {
 				return
@@ -248,6 +248,7 @@ func TestAPIStartErrors(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		c.Env = testEnv()
 		if err := c.Start(); err != nil {
 			t.Fatal(err)
 		}
@@ -266,6 +267,7 @@ func TestAPICmdMisuse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	c.Env = testEnv()
 	if err := c.Wait(); err == nil || !strings.Contains(err.Error(), "not started") {
 		t.Errorf("Wait before Start = %v", err)
 	}
@@ -370,7 +372,7 @@ func TestAPIEnv(t *testing.T) {
 	home := realTemp(t)
 	env := func(set ...string) map[string]string {
 		c := escCmd(t.Context(), t, Spec{Home: home}, "env")
-		c.Env = append(slices.Clone(set), "NOT_OURS=x")
+		c.Env = testEnv(append(slices.Clone(set), "NOT_OURS=x")...)
 		r := execute(t, c)
 		if r.code != 0 {
 			t.Fatal(r)
@@ -394,7 +396,8 @@ func TestAPIEnv(t *testing.T) {
 			t.Errorf("%s = %q, want %q", k, m[k], want)
 		}
 	}
-	// A nil Env is empty, never the caller's own.
+	// A nil Env is empty, never the caller's own. This sandbox keeps the race
+	// build's exit sleep (testEnv), since the empty Env is what it checks.
 	t.Setenv("CALLERS_SECRET", "hunter2")
 	c := escCmd(t.Context(), t, Spec{Home: home}, "env")
 	c.Env = []string{} // execute turns nil into a PATH, so this is the empty one
@@ -419,7 +422,7 @@ func TestAPICommandLookup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.Env = []string{"PATH=/bin"}
+	c.Env = testEnv("PATH=/bin")
 	if r := execute(t, c); r.code != 0 || !strings.Contains(r.stdout, "localhost") {
 		t.Errorf("lookup on PATH: %s", r)
 	}
@@ -428,7 +431,7 @@ func TestAPICommandLookup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.Env = []string{"PATH=" + home}
+	c.Env = testEnv("PATH=" + home)
 	if err := c.Start(); err == nil {
 		t.Error("a command not on the PATH started")
 	}
@@ -456,7 +459,7 @@ func TestAPIWaitStatus(t *testing.T) {
 	// A command ended by a signal has an ExitError that reports it, and
 	// exitStatus turns it into 128 plus the signal, as a shell does.
 	c := escCmd(t.Context(), t, Spec{}, "selfkill", strconv.Itoa(int(syscall.SIGTERM)))
-	c.Env = []string{}
+	c.Env = testEnv()
 	if err := c.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -490,6 +493,7 @@ func TestAPIDir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	c.Env = testEnv()
 	if err := c.Start(); err == nil || !strings.Contains(err.Error(), "covered") {
 		t.Errorf("Start in a covered Dir = %v", err)
 	}
@@ -634,6 +638,7 @@ func TestAPIListenersFreed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	c.Env = testEnv()
 	addr := c.ListenAddrs()[0]
 	port := c.LoopbackPorts()[0]
 	if l, err := listen("tcp", addr); err == nil {
@@ -662,6 +667,7 @@ func TestAPILoopbackPorts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	c.Env = testEnv()
 	ports := c.LoopbackPorts()
 	if len(ports) != 3 || ports[0] == ports[1] || ports[1] == ports[2] || ports[0] == ports[2] {
 		t.Errorf("LoopbackPorts = %v, want three different ports", ports)
@@ -697,7 +703,7 @@ func TestAPIRun(t *testing.T) {
 		}
 		body, _ := json.Marshal(spec)
 		cmd := exec.CommandContext(t.Context(), self(t), "esc-run", string(body)) //nolint:gosec // G204: the test binary or a tool the test names, run as the test's own child.
-		cmd.Env = []string{shellPath, "RUN_MARKER=seen"}
+		cmd.Env = testEnv(shellPath, "RUN_MARKER=seen")
 		cmd.Dir = spec.Home
 		var out, errb bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &out, &errb
@@ -801,12 +807,14 @@ func TestAPIRlimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	c.Env = testEnv()
 	_ = c
 	if cur := getHard(unix.RLIMIT_CPU); cur != unix.RLIM_INFINITY {
 		c, err := Command(t.Context(), Spec{Command: []string{"/usr/bin/true"}, Home: realTemp(t), Rlimits: []Rlimit{{ResourceCPU, 1, cur + 1}}})
 		if err != nil {
 			t.Fatal(err)
 		}
+		c.Env = testEnv()
 		if err := c.Start(); err == nil {
 			t.Error("a hard limit above the caller's started")
 		}
@@ -944,7 +952,7 @@ func TestAPIContextAndWaitDelay(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		c.Env = []string{shellPath}
+		c.Env = testEnv(shellPath)
 		c.Stdout = &syncBuffer{}
 		c.WaitDelay = 500 * time.Millisecond
 		start := time.Now()
@@ -1054,7 +1062,7 @@ func TestAPIConcurrent(t *testing.T) {
 				errs <- err.Error()
 				return
 			}
-			c.Env = []string{shellPath}
+			c.Env = testEnv(shellPath)
 			var out bytes.Buffer
 			c.Stdout = &out
 			if err := c.Start(); err != nil {
@@ -1165,7 +1173,7 @@ func TestAPIErrSurvivors(t *testing.T) {
 		if budget == 0 {
 			unprovable(c)
 		}
-		c.Env = []string{shellPath}
+		c.Env = testEnv(shellPath)
 		if err := c.Start(); err != nil {
 			t.Fatal(err)
 		}

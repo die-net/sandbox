@@ -88,7 +88,7 @@ func TestEscapeRoleNeverReachesTheCommand(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			c.Env = []string{"PATH=/usr/bin:/bin", roleVar + "=" + roleCheck, roleVar + "=" + roleStage, "KEPT=1"}
+			c.Env = testEnv("PATH=/usr/bin:/bin", roleVar+"="+roleCheck, roleVar+"="+roleStage, "KEPT=1")
 			var stdout, stderr bytes.Buffer
 			c.Stdout, c.Stderr = &stdout, &stderr
 			if err := c.Start(); err != nil {
@@ -181,6 +181,7 @@ func TestLongCommandLine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	c.Env = testEnv()
 	var stdout, stderr bytes.Buffer
 	c.Stdout, c.Stderr = &stdout, &stderr
 	if err := c.Start(); err != nil {
@@ -210,7 +211,7 @@ func TestCommandArgvBytes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.Env = []string{"PATH=/usr/bin:/bin"}
+	c.Env = testEnv("PATH=/usr/bin:/bin")
 	var stdout, stderr bytes.Buffer
 	c.Stdout, c.Stderr = &stdout, &stderr
 	if err := c.Start(); err != nil {
@@ -268,6 +269,7 @@ func TestStartRefusesAnArgvWithANul(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	c.Env = testEnv()
 	if err := c.Start(); err == nil || !strings.Contains(err.Error(), "invalid argument") {
 		t.Errorf("Start = %v, want EINVAL", err)
 		if err == nil {

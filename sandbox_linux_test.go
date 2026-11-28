@@ -152,6 +152,8 @@ func TestMain(m *testing.M) {
 	if len(os.Args) == 2 && os.Args[1] == "tsync" {
 		os.Exit(unsyncedThreadRefused())
 	}
+	// Only for the tests' process: a child mode prints its own environment.
+	noRaceExitSleepForChildren()
 	os.Exit(m.Run())
 }
 

@@ -6,6 +6,12 @@ import (
 	"os"
 )
 
+// checkChildEnv is the environment of a check child in a sandbox, besides what
+// Start sets. A program leaves it nil. A test binary sets it from a
+// package-level initializer, so that a child built with -race skips its exit
+// sleep.
+var checkChildEnv []string
+
 // startInSandbox starts the check child inside a sandbox built from spec,
 // and returns a function that waits for it. The child gets the results
 // descriptor and the payload descriptor as 3 and 4, then spec's own Files.
@@ -21,7 +27,7 @@ func startInSandbox(ctx context.Context, spec Spec, out, payload *os.File, stder
 	cmd.role = roleCheck
 	cmd.Stdout = io.Discard
 	cmd.Stderr = stderr
-	cmd.Env = nil // Start sets HOME, TMPDIR and the rest
+	cmd.Env = checkChildEnv // Start sets HOME, TMPDIR and the rest
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
