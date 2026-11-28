@@ -22,6 +22,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -71,6 +72,14 @@ const stageNoKillEnv = "SANDBOX_TEST_STAGE_NO_KILL"
 // scan (16 scans in 300 ms, 10 runs of 10).
 const stageNoKillGiveUp = 500 * time.Millisecond
 
+// stageListOwnEnv, in the same place, makes the stage's scan list only the
+// stage, its sandbox-exec and its other children, of the real list, so that
+// how many scans its teardown makes does not depend on the account's other
+// processes, which make a scan unclean when one exits between the list and its
+// read. What the stage leaves of its own, such as a child it has not reaped,
+// still counts.
+const stageListOwnEnv = "SANDBOX_TEST_STAGE_LIST_OWN"
+
 // stageFdDirEnv, in the same place, holds the directory the stage lists its
 // descriptors from in place of /dev/fd, so that a test can make the listing
 // fail.
@@ -105,6 +114,21 @@ func setStageOptions() bool {
 	if os.Getenv(stageNoKillEnv) != "" {
 		hooks = append(hooks, func(p *prober) { p.kill = func(int) {} })
 		giveUpAfter = stageNoKillGiveUp
+	}
+	if os.Getenv(stageListOwnEnv) != "" {
+		hooks = append(hooks, func(p *prober) {
+			list, self, execPid := p.list, os.Getpid(), p.execPid
+			p.list = func() ([]int, error) {
+				pids, err := list()
+				return slices.DeleteFunc(pids, func(pid int) bool {
+					if pid == self || pid == execPid {
+						return false
+					}
+					b, err := readBSD(pid)
+					return err != nil || int(b.PPid) != self
+				}), err
+			}
+		})
 	}
 	if os.Getenv(stageUnprovableEnv) != "" {
 		stageOpts.budget = 200 * time.Millisecond

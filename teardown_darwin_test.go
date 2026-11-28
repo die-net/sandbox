@@ -8,56 +8,38 @@ import (
 	"time"
 )
 
-// The stage's teardown proves the sandbox empty with as few scans as the
-// machine allows, tells the caller, and the caller's Wait scans no more. How
-// many scans a teardown takes depends on the rest of the account: a process
-// that exits between the list and its read makes a scan unclean, and with a few
-// fork loops running most first scans are (docs/macos.md, "Process churn"). So
-// each run is measured against a baseline: once Wait has returned, the test
-// tears down the same sandbox, now empty, with the same scan from outside, and
-// counts its scans. Both see the same churn and the same zombies, and a stage
-// that needs one scan more than it should, on every run, stands out by a scan
-// a run. The test allows half that. With a few fork loops running, the
-// difference of one run has a spread of about two scans, so it takes hundreds
-// of runs to tell half a scan a run from noise. The test stops sooner when it
-// can: once it has made enough runs that a scan a run more could not hide in
-// the noise, it stops as soon as the stage has made no more scans than the
-// baseline, which on a quiet machine is at once. None of the runs may have the
-// caller scan, whatever the load, since the stage has its whole budget.
+// The stage's teardown proves an empty sandbox empty in one scan, tells the
+// caller, and the caller's Wait scans no more. How many scans a real teardown
+// takes depends on the rest of the account: a process of it that exits between
+// the list and its read makes a scan unclean, and with a few fork loops running
+// most first scans are (docs/macos.md, "Process churn"). So the stage here lists
+// only itself, its sandbox-exec and its other children (stageListOwnEnv). The
+// command has exited and been reaped by the time the stage tears down, so the
+// sandbox is empty and its scans have nothing to be unsure of, and a stage that
+// scans once more after it has proved that, whose first scan is never clean, or
+// that tears down before it has reaped the command, makes two. None of the runs may
+// have the caller scan, since the stage has its whole budget.
 func TestTeardownOneScanInTheStageAndNoneInTheCaller(t *testing.T) {
 	t.Parallel()
 	home := realTemp(t)
-	const least, most = 50, 400
-	stage, base, runs := 0, 0, 0
-	for runs < most && (runs < least || stage > base) {
-		runs++
+	for i := range 3 {
 		c, err := Command(t.Context(), Spec{Home: home, Command: []string{"/usr/bin/true"}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		// The stage is this test binary, and one built with -race sleeps a second
-		// as it exits, for races to be reported, which over 50 runs or more is most
-		// of a minute. Other tests' stages keep the sleep.
-		c.Env = testEnv()
+		c.Env = testEnv(stageListOwnEnv + "=1")
 		if err := c.Start(); err != nil {
 			t.Fatal(err)
 		}
 		if err := c.Wait(); err != nil {
 			t.Fatal(err)
 		}
+		if n := c.run.stageScans; n != 1 {
+			t.Errorf("run %d: the stage made %d scans of an empty sandbox, want 1", i, n)
+		}
 		if n := callerSideScans(c); n != 0 {
-			t.Fatalf("the caller made %d scans after the stage reported the sandbox empty", n)
+			t.Errorf("run %d: the caller made %d scans after the stage reported the sandbox empty", i, n)
 		}
-		n, end := c.run.mark.kill(c.run.budget, c.run.group)
-		if end != endEmpty {
-			t.Fatalf("the baseline teardown of the empty sandbox ended with %v after %d scans", end, n)
-		}
-		stage += c.run.stageScans
-		base += n
-	}
-	t.Logf("%d runs: the stage made %d scans, the baseline %d", runs, stage, base)
-	if 2*(stage-base) > runs {
-		t.Errorf("the stage made %d scans in %d runs, more than half a scan a run over the baseline's %d", stage, runs, base)
 	}
 }
 
