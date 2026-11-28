@@ -135,17 +135,23 @@ type lookup struct {
 // another, so "denied, then allowed" cannot come from a change between the two
 // calls, and an allowed answer is only given for a process the kernel found.
 func (m marker) look(pid int) lookup {
+	return m.lookWith(pid, lookupAllowed)
+}
+
+// lookWith is look, with allowed in place of lookupAllowed, so that a test can
+// change the process between the two calls.
+func (m marker) lookWith(pid int, allowed func(pid int, name string) (bool, bool)) lookup {
 	if m.In == "" || pid <= 1 {
 		return lookup{Known: true}
 	}
-	out, ok := lookupAllowed(pid, m.Out)
+	out, ok := allowed(pid, m.Out)
 	if !ok {
 		return lookup{}
 	}
 	if out {
 		return lookup{Known: true, Free: true}
 	}
-	in, ok := lookupAllowed(pid, m.In)
+	in, ok := allowed(pid, m.In)
 	if !ok {
 		return lookup{}
 	}
