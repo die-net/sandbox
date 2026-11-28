@@ -73,69 +73,36 @@ func TestMemberOfGonePids(t *testing.T) {
 	}
 }
 
-// The children of a sandboxed shell are members from birth, so member never says
-// that one is known not to be, however far into its exit it is. A process that
-// has begun to exit answers sandbox_check as a denial, and the 4000 children
-// of the review's run had 16841 such answers.
+// The children of a sandboxed process are members from birth, so member never
+// says that one is known not to be, however far into its exit it is. The kernel
+// stops finding a process that exits at proc_refdrain, before it closes the
+// process's files (proc_exit in XNU's bsd/kern/kern_exit.c), and from then until
+// it is a zombie sandbox_check answers it as a denial, which is a non-member's
+// answer. Before then it answers as before. A member held in its exit by a
+// lingering socket, whose close is in that stretch, is in the one state where
+// member could be wrong, so the test asks about it there, and first while it is
+// alive, where the answer is a member.
 func TestMemberNeverClearsAnExitingChild(t *testing.T) {
 	t.Parallel()
-	uid := euid()
-	base, _ := listUIDPids(uid)
-	old := map[int]bool{}
-	for _, p := range base {
-		old[p] = true
+	h := holdExitingMember(t)
+	m := h.c.run.mark
+	if in, known := m.member(h.member); !in || !known {
+		t.Fatalf("member(%d) = %v, %v for a live member; want true, true", h.member, in, known)
 	}
-	c, err := Command(t.Context(), Spec{Home: realTemp(t), Command: []string{"/bin/sh", "-c", "i=0; while [ $i -lt 1500 ]; do /usr/bin/true; i=$((i+1)); done"}})
-	if err != nil {
-		t.Fatal(err)
+	h.exit()
+	// The exit flag is set before proc_refdrain, which the lingering close
+	// comes after, so the member is past it once the kernel stops finding it.
+	eventually(t, 5*time.Second, "the kernel still finds the exiting member", func() bool { return !kernelFinds(h.member) })
+	if in, known := m.member(h.member); in || known {
+		t.Errorf("member(%d) = %v, %v for a member that is exiting; want false, false", h.member, in, known)
 	}
-	c.Env = testEnv(shellPath)
-	if err := c.Start(); err != nil {
-		t.Fatal(err)
+	if !h.exiting() {
+		t.Fatal("the member finished exiting during the checks, so they did not all see it exiting")
 	}
-	endAtCleanup(t, c)
-	shell := c.run.group
-	done := make(chan error, 1)
-	go func() { done <- c.Wait() }()
-	checks, exiting, bad := 0, 0, 0
-loop:
-	for {
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Errorf("Wait: %v", err)
-			}
-			break loop
-		default:
-		}
-		pids, err := listUIDPids(uid)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, pid := range pids {
-			if old[pid] {
-				continue
-			}
-			b, err := readBSD(pid)
-			if err != nil || int(b.PPid) != shell || b.Status == stateZombie {
-				continue
-			}
-			in, known := c.run.mark.member(pid)
-			checks++
-			if !in && !known {
-				exiting++
-			}
-			if !in && known {
-				bad++
-				if bad <= 5 {
-					t.Errorf("member(%d) = false, true for a child of the sandbox's shell; pid %d flags %#x status %d", pid, pid, b.Flags, b.Status)
-				}
-			}
-		}
-	}
-	t.Logf("%d checks of children of the shell, %d answered unknown, %d cleared", checks, exiting, bad)
-	if checks < 200 {
-		t.Errorf("only %d children were checked", checks)
+	h.release()
+	_ = h.conn.Close()
+	if err := waitWithin(t, h.c, 5*time.Second); err != nil {
+		t.Errorf("Wait: %v", err)
 	}
 }
 
@@ -261,38 +228,42 @@ func registerLingerer() {
 	}
 }
 
-// A scan never counts a sandbox clean while a member of it is exiting. Under
-// load the scanner can be off the processor between its list and its check of
-// a pid, and a member alive at the list has begun to exit by the check. The
-// test arranges that case: a member whose parent has exited, as each process of
-// a chain that re-forks has, is held in exit by a lingering socket, and the
-// scans run while it is there. The shell that keeps the stage from tearing
-// down is left out of the membership, and a scan's kill is a count, so the
-// member stays. Then the shell ends, and the stage's own teardown runs while
-// the member is still exiting: Wait must not return then, and must return nil
-// once the member has gone.
-func TestRealScanIsNeverCleanWhileAMemberExits(t *testing.T) {
-	t.Parallel()
-	// The subshell starts the lingerer and exits, so its parent is gone. The
-	// shell exits 0 when its input ends, so that Wait's error is the teardown's.
+// exitingMember is a sandbox whose one member besides its shell is held in
+// its exit by a lingering socket (registerLingerer): it has begun to exit, and
+// is not yet a zombie, until conn closes. The member's parent, a subshell, has
+// exited, as each process of a chain that re-forks has. The shell exits 0 when
+// the pipe behind release closes, so that Wait's error is the teardown's.
+type exitingMember struct {
+	c      *Cmd
+	member int
+	// conn is the test's end of the lingerer's connection. Closing it resets
+	// the connection, which ends the linger and so the exit.
+	conn net.Conn
+	// release ends the shell, and with it the command.
+	release func()
+	// exit starts the member's exit, which stops in the linger, and returns
+	// once it has begun.
+	exit func()
+}
+
+// holdExitingMember starts the sandbox of an exitingMember, and returns once
+// the lingerer is a member that has filled its connection and not yet begun to
+// exit. Call exit to start the exit.
+func holdExitingMember(t *testing.T) *exitingMember {
+	t.Helper()
 	c, err := Command(t.Context(), Spec{Home: realTemp(t), Listen: 1, Command: []string{"/bin/sh", "-c", `( "$0" lingerer "$1" & ); read x; exit 0`, self(t)}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.Env = testEnv()
 	c.spec.Command = append(c.spec.Command, c.ListenAddrs()[0])
 	stdin, w, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer stdin.Close()
-	defer w.Close() // the shell's read ends
+	t.Cleanup(func() { _ = stdin.Close(); _ = w.Close() })
 	c.Stdin = stdin
 	out, errOut := &syncBuffer{}, &syncBuffer{}
 	c.Stdout, c.Stderr = out, errOut
-	// The stage and the lingerer are this test binary, and one built with -race
-	// sleeps a second as it exits (GORACE's atexit_sleep_ms), which the bound
-	// on Wait below would count as the teardown's.
 	c.Env = testEnv(shellPath)
 	if err := c.Start(); err != nil {
 		t.Fatal(err)
@@ -309,7 +280,7 @@ func TestRealScanIsNeverCleanWhileAMemberExits(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the lingerer never connected: %v\n%s", err, errOut.String())
 	}
-	defer conn.Close() // resets the connection, which ends the linger
+	t.Cleanup(func() { _ = conn.Close() }) // resets the connection, which ends the linger
 	// A receive buffer the test sets stops the kernel growing it as data comes
 	// in (SB_USRSIZE in bsd/kern/uipc_socket2.c), which would open the window
 	// again and let the lingerer's data drain, ending the linger early.
@@ -328,17 +299,39 @@ func TestRealScanIsNeverCleanWhileAMemberExits(t *testing.T) {
 	if len(all) != 1 {
 		t.Fatalf("members besides the shell: %v, want the lingerer alone", all)
 	}
-	member := all[0]
-	if _, err := conn.Write([]byte("x")); err != nil {
-		t.Fatal(err)
+	h := &exitingMember{c: c, member: all[0], conn: conn, release: func() { _ = w.Close() }}
+	h.exit = func() {
+		t.Helper()
+		if _, err := conn.Write([]byte("x")); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, 5*time.Second, "the lingerer never began to exit", h.exiting)
 	}
-	// The kernel's own flag and state, read directly, since the scan's reading
-	// of them is part of what is tested.
-	exiting := func() bool {
-		b, err := readBSD(member)
-		return err == nil && b.Flags&flagInExit != 0 && b.Status != stateZombie
-	}
-	eventually(t, 5*time.Second, "the lingerer never began to exit", exiting)
+	return h
+}
+
+// exiting reports whether the member has begun to exit and is not yet a
+// zombie, by the kernel's own flag and state, read directly, since the scan's
+// reading of them is part of what the tests check.
+func (h *exitingMember) exiting() bool {
+	b, err := readBSD(h.member)
+	return err == nil && b.Flags&flagInExit != 0 && b.Status != stateZombie
+}
+
+// A scan never counts a sandbox clean while a member of it is exiting. Under
+// load the scanner can be off the processor between its list and its check of
+// a pid, and a member alive at the list has begun to exit by the check. The
+// test arranges that case: a member held in its exit (holdExitingMember), and
+// the scans run while it is there. The shell that keeps the stage from tearing
+// down is left out of the membership, and a scan's kill is a count, so the
+// member stays. Then the shell ends, and the stage's own teardown runs while
+// the member is still exiting: Wait must not return then, and must return nil
+// once the member has gone.
+func TestRealScanIsNeverCleanWhileAMemberExits(t *testing.T) {
+	t.Parallel()
+	h := holdExitingMember(t)
+	c, conn, exiting := h.c, h.conn, h.exiting
+	h.exit()
 	p := c.run.mark.prober(c.run.group)
 	p.kill = func(int) {}
 	look := p.look
@@ -368,7 +361,7 @@ func TestRealScanIsNeverCleanWhileAMemberExits(t *testing.T) {
 	// sandbox empty. None may: Wait returns only once the member has gone.
 	waited := make(chan error, 1)
 	go func() { waited <- c.Wait() }()
-	_ = w.Close()
+	h.release()
 	select {
 	case err := <-waited:
 		t.Fatalf("Wait returned while a member of the sandbox was still exiting: %v", err)
