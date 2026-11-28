@@ -726,24 +726,6 @@ func TestAPIWaitLetsGoOfTracedThreads(t *testing.T) {
 	}
 }
 
-// The main goroutine of a traceme check stays on the process's first
-// thread, as the package's init keeps the reaper there. The "first" case
-// runs there, and every other goroutine that locks a thread gets another.
-// The check runs from TestMain, after Go has let the main goroutine off that
-// thread, so the lock is taken by a package-level initializer, which Go runs
-// on it (main in runtime/proc.go, and go doc runtime.LockOSThread).
-var _ = lockTracemeThread()
-
-// lockTracemeThread locks the main goroutine to its thread for a run of the
-// test binary as a traceme check. It returns nothing of use, since it exists
-// for its effect.
-func lockTracemeThread() bool {
-	if len(os.Args) > 2 && os.Args[1] == "esc" && os.Args[2] == "traceme" {
-		runtime.LockOSThread()
-	}
-	return true
-}
-
 // tracemeCheck stops a thread that pid 1 traces, and checks that it goes on.
 // args[0] is which: "first", the command's first thread; "other", another
 // thread of the command; or "orphan", a thread of a process pid 1 adopted,
@@ -1612,35 +1594,73 @@ func TestAPISelfPath(t *testing.T) {
 // A server's threads come and go: a sandbox started from a goroutine whose
 // thread then exits must not be killed, which docs/linux.md (The lifeline)
 // gives as the reason there is a lifeline and neither Pdeathsig nor
-// --die-with-parent.
+// --die-with-parent. The kernel sends a child its parent-death signal as the
+// thread that started it exits, even when another thread of the process takes
+// the child on (forget_original_parent, from exit_notify, in kernel/exit.c),
+// and that is before the thread is released and leaves /proc/self/task. So
+// once the thread has gone, bubblewrap is either alive with no signal pending,
+// or was sent one.
 func TestAPIStartThreadExits(t *testing.T) {
 	t.Parallel()
 	for i := range 3 {
 		ctx, cancel := context.WithCancel(t.Context())
 		c, stdout, _ := escCmd(ctx, t, Spec{}, "esc", "hold")
 		started := make(chan error, 1)
+		tid := make(chan int, 1)
 		go func() {
 			// A goroutine that exits while locked ends its thread.
 			runtime.LockOSThread()
+			tid <- unix.Gettid()
 			started <- c.Start()
 		}()
+		thread := <-tid
 		if err := <-started; err != nil {
 			t.Fatal(err)
 		}
-		var ns string
-		for range 100 {
-			if ns = lineWith(stdout.String(), "ns "); ns != "" {
-				break
-			}
-			time.Sleep(20 * time.Millisecond)
+		eventually(t, 5*time.Second, "the thread that started the sandbox never exited", func() bool {
+			_, err := os.Stat("/proc/self/task/" + strconv.Itoa(thread))
+			return errors.Is(err, os.ErrNotExist)
+		})
+		if why := deathPending(c.run.cmd.Process.Pid); why != "" {
+			t.Errorf("run %d: bubblewrap %s once the thread that started it had exited", i, why)
 		}
-		time.Sleep(300 * time.Millisecond)
-		if ns == "" || len(nsMembers(ns)) == 0 {
+		var ns string
+		eventually(t, 5*time.Second, "the command never said its namespace", func() bool {
+			ns = lineWith(stdout.String(), "ns ")
+			return ns != ""
+		})
+		if len(nsMembers(ns)) == 0 {
 			t.Errorf("run %d: the sandbox died with the thread that started it", i)
 		}
 		cancel()
 		_ = c.Wait()
 	}
+}
+
+// deathPending says how pid is dying, if it is: gone, a zombie, or with SIGKILL
+// or SIGTERM pending, which /proc/<pid>/status shows in SigPnd and ShdPnd. It
+// returns "" for a process that lives with neither pending.
+func deathPending(pid int) string {
+	b, err := readFile("/proc/" + strconv.Itoa(pid) + "/status")
+	if err != nil {
+		return "is gone: " + err.Error()
+	}
+	const fatal = 1<<(unix.SIGKILL-1) | 1<<(unix.SIGTERM-1)
+	for _, line := range strings.Split(string(b), "\n") {
+		k, v, _ := strings.Cut(line, ":")
+		v = strings.TrimSpace(v)
+		switch k {
+		case "State":
+			if strings.HasPrefix(v, "Z") || strings.HasPrefix(v, "X") {
+				return "is " + v
+			}
+		case "SigPnd", "ShdPnd":
+			if mask, err := strconv.ParseUint(v, 16, 64); err == nil && mask&fatal != 0 {
+				return "has " + k + " " + v
+			}
+		}
+	}
+	return ""
 }
 
 // Many sandboxes at once from one process, as a server does.

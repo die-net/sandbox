@@ -102,6 +102,20 @@ var _ = func() bool {
 	return true
 }()
 
+// No test runs on the main thread, which Go never ends (mexit in
+// runtime/proc.go parks it), so a test whose goroutine locks its thread and
+// exits sees that thread end (TestAPIStartThreadExits). Only a lock taken
+// during init keeps the main goroutine there: the runtime runs init on the
+// main thread and unlocks it before main unless an init locked it (go doc
+// runtime.LockOSThread). A run of this binary as a stage locks it in the
+// package's init anyway. A traceme check needs the lock too, as its "first"
+// case runs on the main goroutine and must be on the process's first thread,
+// while every goroutine that locks a thread gets another.
+var _ = func() bool {
+	runtime.LockOSThread()
+	return true
+}()
+
 // TestMain lets the test binary be each part of a sandbox: the process that
 // starts it, its stages, and the command inside it. The package's init plays
 // the stages before TestMain runs.
