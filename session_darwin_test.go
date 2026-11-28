@@ -187,7 +187,7 @@ func escTTYMode(args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
-	c.Env = []string{shellPath}
+	c.Env = testEnv(shellPath)
 	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := c.Start(); err != nil {
 		fmt.Fprintln(os.Stderr, err)

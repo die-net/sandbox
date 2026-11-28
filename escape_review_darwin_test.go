@@ -189,7 +189,7 @@ func TestEscapeSetpgidAndJobControl(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				c.Env = []string{shellPath}
+				c.Env = testEnv(shellPath)
 				c.Stdout = &syncBuffer{} // not an *os.File: exec waits for it to close
 				if err := c.Start(); err != nil {
 					t.Fatal(err)
@@ -587,6 +587,7 @@ func TestEscapeFirmlinkNames(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		c.Env = testEnv()
 		if err := c.Start(); err == nil || !strings.Contains(err.Error(), home) {
 			t.Errorf("Start with Home %s = %v, want an error naming %s", dataVolume+home, err, home)
 		}
@@ -776,7 +777,7 @@ func TestEscapeLoopbackPortsAllAddresses(t *testing.T) {
 	c3.spec.Command = []string{self(t), "esc", "serve-one", strconv.Itoa(port3)}
 	var out syncBuffer
 	c3.Stdout = &out
-	c3.Env = []string{shellPath}
+	c3.Env = testEnv(shellPath)
 	if err := c3.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -861,7 +862,7 @@ func TestGapLoopbackBindsLANAddress(t *testing.T) {
 	c.Stdout = pw
 	var stderr syncBuffer
 	c.Stderr = &stderr
-	c.Env = []string{shellPath}
+	c.Env = testEnv(shellPath)
 	err = c.Start()
 	_ = pw.Close()
 	if err != nil {
@@ -915,7 +916,7 @@ func TestGapCallerEnvironmentReadable(t *testing.T) {
 	token := "SANDBOX_CALLER_TOKEN=caller-secret-" + strconv.Itoa(os.Getpid())
 	body := jsonArg(t, Spec{Home: home, Command: []string{self(t), "esc", "procargs-parent", token}})
 	parent := exec.CommandContext(t.Context(), self(t), "esc-parent", body) //nolint:gosec // G204: the test binary or a tool the test names, run as the test's own child.
-	parent.Env = []string{token, shellPath}
+	parent.Env = testEnv(token, shellPath)
 	var stderr syncBuffer
 	parent.Stderr = &stderr
 	var stdout syncBuffer
@@ -1113,7 +1114,7 @@ func TestEscapeReforkingProcessEnds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.Env = []string{shellPath}
+	c.Env = testEnv(shellPath)
 	c.Stdout = &syncBuffer{} // the chain holds it open, so Wait waits for the chain
 	start := time.Now()
 	if err := c.Start(); err != nil {
@@ -1150,7 +1151,7 @@ func TestTeardownReportsWhatItCouldNotConfirm(t *testing.T) {
 		if budget == 0 {
 			unprovable(c)
 		}
-		c.Env = []string{shellPath}
+		c.Env = testEnv(shellPath)
 		if err := c.Start(); err != nil {
 			t.Fatal(err)
 		}
@@ -1228,7 +1229,7 @@ func TestEscapeInheritedListenerIsLoopbackOnly(t *testing.T) {
 	}
 	var stderr syncBuffer
 	c.Stderr = &stderr
-	c.Env = []string{shellPath}
+	c.Env = testEnv(shellPath)
 	if err := c.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -1299,6 +1300,7 @@ func TestEscapeNestedProfileRefused(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			c.Env = testEnv()
 			stdinR, stdinW, err := os.Pipe()
 			if err != nil {
 				t.Fatal(err)
@@ -1310,7 +1312,7 @@ func TestEscapeNestedProfileRefused(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer stdoutR.Close()
-			c.Stdin, c.Stdout, c.Env = stdinR, stdoutW, []string{shellPath}
+			c.Stdin, c.Stdout, c.Env = stdinR, stdoutW, testEnv(shellPath)
 			if err := c.Start(); err != nil {
 				t.Fatal(err)
 			}
@@ -1634,7 +1636,7 @@ func TestEscapeCommandForksAndExitsAfterTheList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.Env = []string{shellPath}
+	c.Env = testEnv(shellPath)
 	c.Stdin = pr
 	if err := c.Start(); err != nil {
 		t.Fatal(err)
@@ -1724,6 +1726,7 @@ func TestContinueStageSendsNothingAfterWait(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	c.Env = testEnv()
 	if err := c.Start(); err != nil {
 		t.Fatal(err)
 	}

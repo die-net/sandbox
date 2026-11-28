@@ -325,6 +325,7 @@ func startTrueSandbox(t *testing.T) error {
 	if err != nil {
 		return err
 	}
+	cmd.Env = testEnv()
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {

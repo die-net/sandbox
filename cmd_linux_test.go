@@ -186,6 +186,7 @@ func startAndHangMode(args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
+	c.Env = testEnv()
 	if err := c.Start(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
@@ -197,8 +198,8 @@ func startAndHangMode(args []string) int {
 
 // testCmd returns a Cmd for the test binary run in a sandbox as mode with
 // args, which starts in spec's home. The test binary's directory is
-// readable, since it is under the host's covered /tmp. Env is a minimal
-// one, and Stdout and Stderr collect into the returned buffers.
+// readable, since it is under the host's covered /tmp. Env is testEnv's, and
+// Stdout and Stderr collect into the returned buffers.
 func testCmd(ctx context.Context, t *testing.T, spec Spec, mode string) (*Cmd, *bytes.Buffer, *bytes.Buffer) {
 	t.Helper()
 	exe, err := os.Executable()
@@ -214,6 +215,7 @@ func testCmd(ctx context.Context, t *testing.T, spec Spec, mode string) (*Cmd, *
 	if err != nil {
 		t.Fatal(err)
 	}
+	c.Env = testEnv()
 	var stdout, stderr bytes.Buffer
 	c.Stdout, c.Stderr = &stdout, &stderr
 	return c, &stdout, &stderr
@@ -447,7 +449,7 @@ func TestStageThatCannotMarkDescriptorsStartsNothing(t *testing.T) {
 	t.Run("neither", func(t *testing.T) {
 		t.Parallel()
 		c, stdout, stderr := testCmd(t.Context(), t, Spec{}, "report")
-		c.Env = []string{stageNoCloseRangeEnv + "=1", stageFdDirEnv + "=/nonexistent"}
+		c.Env = testEnv(stageNoCloseRangeEnv+"=1", stageFdDirEnv+"=/nonexistent")
 		err := c.Start()
 		if err == nil {
 			_ = c.Wait()

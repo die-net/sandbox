@@ -89,7 +89,7 @@ func TestMemberNeverClearsAnExitingChild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.Env = []string{shellPath}
+	c.Env = testEnv(shellPath)
 	if err := c.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -279,6 +279,7 @@ func TestRealScanIsNeverCleanWhileAMemberExits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	c.Env = testEnv()
 	c.spec.Command = append(c.spec.Command, c.ListenAddrs()[0])
 	stdin, w, err := os.Pipe()
 	if err != nil {
@@ -292,7 +293,7 @@ func TestRealScanIsNeverCleanWhileAMemberExits(t *testing.T) {
 	// The stage and the lingerer are this test binary, and one built with -race
 	// sleeps a second as it exits (GORACE's atexit_sleep_ms), which the bound
 	// on Wait below would count as the teardown's.
-	c.Env = []string{shellPath, noRaceExitSleep}
+	c.Env = testEnv(shellPath)
 	if err := c.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -582,7 +583,7 @@ func TestTeardownStageThatCannotProveLeavesItToTheCaller(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.Env = []string{shellPath, stageUnprovableEnv + "=1"}
+	c.Env = testEnv(shellPath, stageUnprovableEnv+"=1")
 	if err := c.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -606,6 +607,7 @@ func TestWaitScansWhenTheStageWasKilledAndNothingHoldsTheOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	c.Env = testEnv()
 	if err := c.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -724,6 +726,7 @@ func TestSandboxExecInAnotherSandboxDoesNotStallTeardown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	a.Env = testEnv()
 	a.Stdout, a.Stderr = &syncBuffer{}, &syncBuffer{}
 	if err := a.Start(); err != nil {
 		t.Fatal(err)
@@ -742,6 +745,7 @@ func TestSandboxExecInAnotherSandboxDoesNotStallTeardown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	b.Env = testEnv()
 	if err := b.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -797,6 +801,7 @@ func TestMarkerSurvivesEveryServiceAndOption(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			c.Env = testEnv()
 			if err := c.Start(); err != nil {
 				t.Fatal(err)
 			}
@@ -1164,7 +1169,7 @@ func TestWatchStageDoesNotScanAfterTheStageReported(t *testing.T) {
 		timeout time.Duration
 	}{
 		{"empty", []string{"/bin/sh", "-c", "echo x"}, []string{shellPath}, false, 10 * time.Second},
-		{"members", []string{self(t), "leaver", "close"}, []string{shellPath, stageNoKillEnv + "=1", noRaceExitSleep}, true, 30 * time.Second},
+		{"members", []string{self(t), "leaver", "close"}, []string{shellPath, stageNoKillEnv + "=1"}, true, 30 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1172,7 +1177,7 @@ func TestWatchStageDoesNotScanAfterTheStageReported(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			c.Env = tc.env
+			c.Env = testEnv(tc.env...)
 			out := &holdWriter{got: make(chan struct{}), release: make(chan struct{})}
 			c.Stdout = out
 			if err := c.Start(); err != nil {
@@ -1240,7 +1245,7 @@ func TestWaitReturnsAfterAGiveUpWhileAMemberHoldsTheOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.Env = []string{shellPath, stageNoKillEnv + "=1", noRaceExitSleep}
+	c.Env = testEnv(shellPath, stageNoKillEnv+"=1")
 	c.Stdout = &syncBuffer{}
 	if err := c.Start(); err != nil {
 		t.Fatal(err)
@@ -1284,7 +1289,7 @@ func TestStageKilledAfterItsForkLeavesNoCommandRunning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.Env = []string{shellPath, stageKillBeforeReplyEnv + "=1"}
+	c.Env = testEnv(shellPath, stageKillBeforeReplyEnv+"=1")
 	if err := c.Start(); err == nil {
 		endAtCleanup(t, c)
 		t.Fatal("Start succeeded though the stage was killed before it replied")
@@ -1308,7 +1313,7 @@ func TestStageThatCannotListDescriptorsStartsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.Env = []string{shellPath, stageFdDirEnv + "=" + filepath.Join(home, "missing")}
+	c.Env = testEnv(shellPath, stageFdDirEnv+"="+filepath.Join(home, "missing"))
 	err = c.Start()
 	if err == nil {
 		_ = c.Wait()

@@ -293,7 +293,7 @@ func TestTeardownGivesUpOnMembersItCannotEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.Env = []string{shellPath, stageNoKillEnv + "=1", noRaceExitSleep}
+	c.Env = testEnv(shellPath, stageNoKillEnv+"=1")
 	if err := c.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -322,6 +322,7 @@ func TestWaitGivesUpOnMembersItCannotEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	c.Env = testEnv()
 	if err := c.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -362,7 +363,7 @@ func TestTeardownDoesNotGiveUpOnShortChains(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		c.Env = []string{shellPath}
+		c.Env = testEnv(shellPath)
 		c.Stdout = &syncBuffer{}
 		if err := c.Start(); err != nil {
 			t.Fatal(err)
