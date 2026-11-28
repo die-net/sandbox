@@ -111,42 +111,60 @@ func TestMemberNeverClearsAnExitingChild(t *testing.T) {
 // A process that is unsandboxed at the first check and under a deny-default
 // profile at the second, which sandbox-exec is as it starts, must not look like
 // a member of a profile that has nothing to do with it. Asked In then Out, about
-// a third of the starts gave a false match; Out then In, none.
+// a third of the starts gave a false match; Out then In, none. The test makes
+// that case every time: a sandbox-exec waits for its profile on a pipe, and the
+// profile is written, and applied, between look's first call and its second.
 func TestMemberNeverMatchesAProcessApplyingAProfile(t *testing.T) {
 	t.Parallel()
 	m, err := newMarker()
 	if err != nil {
 		t.Fatal(err)
 	}
-	false1, checks := 0, 0
-	for range 200 {
-		cmd := exec.CommandContext(t.Context(), "/usr/bin/sandbox-exec", "-p", denyProfile, "/usr/bin/true")
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
-		pid := cmd.Process.Pid
-		stop := make(chan struct{})
-		var wg sync.WaitGroup
-		wg.Go(func() {
-			for {
-				select {
-				case <-stop:
-					return
-				default:
-				}
-				checks++
-				if in, _ := m.member(pid); in {
-					false1++
-				}
-			}
-		})
-		_ = cmd.Wait()
-		close(stop)
-		wg.Wait()
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Logf("%d checks", checks)
-	if false1 > 0 {
-		t.Errorf("%d checks took a process of no sandbox of this marker for a member", false1)
+	defer pw.Close()
+	// The command lives until the test ends it, so the process is there, under
+	// the profile, for the second call.
+	cmd := exec.CommandContext(t.Context(), "/usr/bin/sandbox-exec", "-f", "/dev/fd/3", "--", "/bin/sleep", "30")
+	cmd.ExtraFiles = []*os.File{pr}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	_ = pr.Close()
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	pid := cmd.Process.Pid
+	// It may not have started its read yet, but its name is sandbox-exec's until
+	// it execs the command, which it cannot do without a profile.
+	eventually(t, 5*time.Second, "sandbox-exec did not start", func() bool {
+		st, err := statPid(pid)
+		return err == nil && st.Comm == sandboxExecName
+	})
+	calls := 0
+	l := m.lookWith(pid, func(pid int, name string) (bool, bool) {
+		calls++
+		allowed, ok := lookupAllowed(pid, name)
+		if calls == 1 {
+			// The profile, and sandbox-exec has applied it once it has exec'd the
+			// command, whose name it then has.
+			if _, err := pw.WriteString(denyProfile); err != nil {
+				t.Fatal(err)
+			}
+			_ = pw.Close()
+			eventually(t, 5*time.Second, "sandbox-exec did not apply the profile", func() bool {
+				st, err := statPid(pid)
+				return err == nil && st.Comm != sandboxExecName
+			})
+		}
+		return allowed, ok
+	})
+	if l.In {
+		t.Errorf("look = %+v, in %d calls, for a process that applied another profile after the first, want it not a member", l, calls)
+	}
+	// And under the profile, it is known not to be one.
+	if in, known := m.member(pid); in || !known {
+		t.Errorf("member = %v, %v under another profile, want false, true", in, known)
 	}
 }
 
