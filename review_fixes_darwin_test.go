@@ -515,9 +515,14 @@ func TestListPidsAsksAgainWhenTheListMayBeCut(t *testing.T) {
 // ------------------------------------------------------ a cut-short profile
 
 // sandbox-exec takes a profile cut between two rules as it is, with the rules
-// after it missing. The profile is one form, so that every prefix of it is a
-// syntax error, and sandbox-exec exits without running the command (but for
-// a cut right after the version, which is a profile that denies everything).
+// after it missing. The profile is one form after its version, so that every
+// prefix of it is a syntax error, and sandbox-exec exits without running the
+// command, but for a cut right after the version, which is a profile that
+// denies everything. The test shows the first by reading the profile's
+// structure, for every prefix at once, and the second by running sandbox-exec
+// on a cut of each kind the profile has: inside a symbol, a string, a regex and
+// a comment, between two rules, and right after (begin and before the last
+// parenthesis.
 func TestProfileCutShortDoesNotRun(t *testing.T) {
 	t.Parallel()
 	m, err := newMarker()
@@ -533,43 +538,116 @@ func TestProfileCutShortDoesNotRun(t *testing.T) {
 	if i, j := strings.Index(prof, m.In), strings.Index(prof, "(allow file-read*"); i < 0 || j < 0 || i > j {
 		t.Errorf("the marker (at %d) is not before the file rules (at %d)", i, j)
 	}
+	// Every profile, with every option, is two forms: the version, and one
+	// (begin ...) that holds every rule. So a cut anywhere after the version and
+	// before the end leaves a form open.
+	for _, in := range []profileInput{
+		{Home: home, Write: []string{home}, Self: "/usr/bin/true", Marker: m, Services: []Service{ServiceDirectory}},
+		{Home: "/h", Network: NetworkHost, Services: allServices},
+		{Home: "/h", BroadLoopback: true, Listen: []int{1, 2}, Loopback: []int{3}, Write: []string{"/w"}, Read: []string{"/r"}, Cover: []string{"/c"}, Sockets: []string{"/w/s"}, Marker: m},
+	} {
+		p, err := profile(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ends, err := formEnds(p)
+		if err != nil {
+			t.Fatalf("%v, in:\n%s", err, p)
+		}
+		version := len("(version 1)")
+		if !strings.HasPrefix(p, "(version 1)") || len(ends) != 2 || ends[0] != version || ends[1] != len(strings.TrimRight(p, " \n")) || !strings.HasPrefix(strings.TrimLeft(p[version:], " \n"), "(begin") {
+			t.Errorf("the profile is not (version 1) and one (begin ...) form: its top-level forms end at %v, in:\n%s", ends, p)
+		}
+	}
 	// The profile is read from a pipe by sandbox-exec, which a shell runs, so that
 	// how sandbox-exec ended is reported even if it was killed by a signal. The
 	// command it runs writes to a pipe of its own, which shows it started. A
 	// failure then says which of three things happened: sandbox-exec refused the
 	// profile, it died before it ran the command, or the command ran.
-	run := func(p string) cutRun { return runCut(t, p) }
-	if r := run(prof); r.rc != 0 || !r.ran {
+	if r := runCut(t, prof); r.rc != 0 || !r.ran {
 		t.Fatalf("the whole profile does not run the command: %+v", r)
 	}
-	cuts, bad := 0, 0
-	for i := range len(prof) - 1 {
-		// Every end of a line, and a spot in the middle of each.
-		if prof[i] != '\n' && i%7 != 0 {
-			continue
+	at := func(sub string, off int) int {
+		i := strings.Index(prof, sub)
+		if i < 0 {
+			t.Fatalf("the profile has no %q", sub)
 		}
-		cuts++
-		r := run(prof[:i])
+		return i + off
+	}
+	begin := at("(begin", len("(begin"))
+	for _, tc := range []struct {
+		name string
+		cut  int
 		// 65 is a syntax error. 71 is a profile that denies everything, so the
-		// command could not be started, and only a cut before the (begin makes
-		// one: what is left is the version alone. Anything else, 0 included,
-		// means the command was started under a profile that is not the one asked
-		// for, or that sandbox-exec did not end as it should.
-		want := 65
-		if i >= len("(version 1)") && i <= strings.Index(prof, "(begin") {
-			want = 71
-		}
-		if r.ran || r.rc != want {
-			bad++
-			if bad <= 3 {
-				t.Errorf("a profile cut at byte %d of %d, after %q: want sandbox-exec to exit %d without running the command, got %s", i, len(prof), prof[max(0, i-40):i], want, r)
+		// command could not be started, and only the version alone is one.
+		// Anything else, 0 included, means the command was started under a profile
+		// that is not the one asked for, or that sandbox-exec did not end as it
+		// should.
+		want int
+	}{
+		{"after the version", len("(version 1)"), 71},
+		{"after (begin", begin, 65},
+		{"inside a symbol", at("(deny default)", len("(deny d")), 65},
+		{"inside a comment", at("\n;", 4), 65},
+		{"inside a string", at(`(global-name "`, len(`(global-name "`)+4), 65},
+		{"inside a regex", at(`#"`, 4), 65},
+		{"between two rules", at("\n(allow process-fork)", 1), 65},
+		{"before the last parenthesis", len(strings.TrimRight(prof, " \n")) - 1, 65},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if r := runCut(t, prof[:tc.cut]); r.ran || r.rc != tc.want {
+				t.Errorf("a profile cut at byte %d of %d, after %q: want sandbox-exec to exit %d without running the command, got %s", tc.cut, len(prof), prof[max(0, tc.cut-40):tc.cut], tc.want, r)
 			}
+		})
+	}
+}
+
+// formEnds reads p as the profile language reads it, and returns the byte
+// offsets at which its top-level forms end. It knows the syntax the generated
+// profile uses, which is symbols, parentheses, strings, #"..." regexes and ;
+// comments, and refuses any other, so that a profile that starts to use more
+// fails here until this reads it too.
+func formEnds(p string) ([]int, error) {
+	var ends []int
+	depth := 0
+	for i := 0; i < len(p); i++ {
+		switch c := p[i]; {
+		case c == '(':
+			depth++
+		case c == ')':
+			depth--
+			if depth < 0 {
+				return nil, fmt.Errorf("a ) with nothing open, at byte %d", i)
+			}
+			if depth == 0 {
+				ends = append(ends, i+1)
+			}
+		case c == ';':
+			for i < len(p) && p[i] != '\n' {
+				i++
+			}
+		case c == '"' || c == '#' && i+1 < len(p) && p[i+1] == '"':
+			if c == '#' {
+				i++
+			}
+			for i++; i < len(p) && p[i] != '"'; i++ {
+				if p[i] == '\\' {
+					i++
+				}
+			}
+			if i >= len(p) {
+				return nil, errors.New("a string that does not end")
+			}
+		case c == ' ' || c == '\n' || c == '\t' || c == '-' || c == '*' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9':
+		default:
+			return nil, fmt.Errorf("%q at byte %d is syntax formEnds does not read", c, i)
 		}
 	}
-	t.Logf("%d cuts tried", cuts)
-	if !strings.Contains(prof, "(begin") {
-		t.Error("the profile has no (begin")
+	if depth != 0 {
+		return nil, fmt.Errorf("%d forms left open at the end", depth)
 	}
+	return ends, nil
 }
 
 // ------------------------------------------------------- the stage's report
