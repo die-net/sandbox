@@ -49,11 +49,22 @@ const stageUnprovableEnv = "SANDBOX_TEST_STAGE_UNPROVABLE"
 // unclean.
 const stageOrphanZombieEnv = "SANDBOX_TEST_STAGE_ORPHAN_ZOMBIE"
 
-// stageKillBeforeReplyEnv, in the same place, makes the stage end itself with
-// SIGKILL 300 ms after it started sandbox-exec, before it replied: a stage
-// killed from outside after its fork, with time for a command it had started to
-// run, if it had been given its profile.
+// stageKillBeforeReplyEnv, in the same place, makes the stage write the pid of
+// the sandbox-exec it started to its stderr, as "sandbox-exec <pid>", and then,
+// after stageKillBeforeReplyDelay, end itself with SIGKILL, before it replied:
+// a stage killed from outside after its fork. The test watches that
+// sandbox-exec, which runs the command only if it was given its profile.
 const stageKillBeforeReplyEnv = "SANDBOX_TEST_STAGE_KILL_BEFORE_REPLY"
+
+// stageKillBeforeReplyDelay is how long the stage lives on after it starts
+// sandbox-exec, under stageKillBeforeReplyEnv. A sandbox-exec that had been
+// given its profile runs the command in that time, while the stage still
+// lives. Once the stage is gone, Start's failure path ends what runs under the
+// profile, which could end such a command before it did anything. sandbox-exec
+// with a profile like the stage's runs /usr/bin/true in about 8 ms, and with
+// the profile written before the fork, every delay from 10 to 300 ms ran the
+// command in 20 runs of 20, on the Mac it was measured on.
+const stageKillBeforeReplyDelay = 100 * time.Millisecond
 
 // stageNoKillEnv, in the same place, makes the stage's scan signal nothing, so
 // that a member it finds is there again at the next scan, as a process that
@@ -142,8 +153,10 @@ func setStageOptions() bool {
 		})
 	}
 	if os.Getenv(stageKillBeforeReplyEnv) != "" {
-		stageOpts.beforeReply = func() {
-			time.Sleep(300 * time.Millisecond)
+		stageOpts.beforeReply = func(pid int) {
+			// The stage's stderr is the command's, which the test reads.
+			fmt.Fprintf(os.Stderr, "%s %d\n", sandboxExecName, pid)
+			time.Sleep(stageKillBeforeReplyDelay)
 			_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
 		}
 	}

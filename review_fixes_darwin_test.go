@@ -1367,9 +1367,10 @@ func TestWaitReturnsAfterAGiveUpWhileAMemberHoldsTheOutput(t *testing.T) {
 // no pid, cannot tell from any other process of the account by its name. So
 // sandbox-exec is given the profile only after the reply, and one that is not
 // reads an empty profile and refuses it. A window of a few microseconds can't
-// be hit on purpose, so this ends the stage 300 ms after the fork, when a
-// command that had its profile has long run, and checks that the command did
-// not (Row: "Teardown ... on stage death").
+// be hit on purpose, so the stage says its sandbox-exec's pid and ends itself
+// stageKillBeforeReplyDelay after the fork, when a command that had its
+// profile has run. The test waits for that sandbox-exec to end, and checks that
+// the command did not run (Row: "Teardown ... on stage death").
 func TestStageKilledAfterItsForkLeavesNoCommandRunning(t *testing.T) {
 	t.Parallel()
 	home := realTemp(t)
@@ -1379,13 +1380,22 @@ func TestStageKilledAfterItsForkLeavesNoCommandRunning(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.Env = testEnv(shellPath, stageKillBeforeReplyEnv+"=1")
+	stderr := &syncBuffer{}
+	c.Stderr = stderr
 	if err := c.Start(); err == nil {
 		endAtCleanup(t, c)
 		t.Fatal("Start succeeded though the stage was killed before it replied")
 	}
-	// Start returned when the stage died, 300 ms after the fork. Allow the
-	// orphan the time to refuse its empty profile, or to run.
-	time.Sleep(500 * time.Millisecond)
+	// The orphan refuses its empty profile and exits, or, given one, runs the
+	// command as itself, which exits too.
+	var pid int
+	if _, err := fmt.Sscanf(stderr.String(), sandboxExecName+" %d", &pid); err != nil || pid <= 0 {
+		t.Fatalf("the stage did not say its sandbox-exec's pid: %q: %v", stderr.String(), err)
+	}
+	eventually(t, 5*time.Second, "the stage's sandbox-exec did not end", func() bool {
+		_, err := statPid(pid)
+		return err != nil
+	})
 	if _, err := os.Stat(ran); err == nil {
 		t.Error("the command ran, though the stage that started it was killed before it replied")
 	}
