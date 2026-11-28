@@ -883,8 +883,19 @@ func escNet(e *escT, args []string) {
 	e.is("connect to the host's abstract socket", connectUnix(tg.Abstract), unix.ECONNREFUSED)
 	// Hidden, or covered by /dev/null, which refuses.
 	e.is("connect to a host socket file", connectUnix(tg.Unix), unix.ENOENT, unix.ECONNREFUSED)
-	e.is("dial out", dial("192.0.2.1:9"), unix.ENETUNREACH)
-	e.is("dial out over IPv6", dial("[2001:db8::1]:9"), unix.ENETUNREACH, unix.EADDRNOTAVAIL, unix.EAFNOSUPPORT)
+	// A network of only lo has no route out, so these fail as connect starts.
+	// The short timeout bounds only a dial that a hole lets out, which then
+	// waits for an answer that these addresses, kept for documentation, never
+	// give.
+	dialOut := func(addr string) error {
+		c, err := dialTimeout("tcp", addr, 100*time.Millisecond)
+		if err == nil {
+			_ = c.Close()
+		}
+		return err
+	}
+	e.is("dial out", dialOut("192.0.2.1:9"), unix.ENETUNREACH)
+	e.is("dial out over IPv6", dialOut("[2001:db8::1]:9"), unix.ENETUNREACH, unix.EADDRNOTAVAIL, unix.EAFNOSUPPORT)
 	// The only interface is a loopback, which cannot be reconfigured.
 	if dev, err := os.ReadFile("/proc/net/dev"); err == nil {
 		for l := range strings.Lines(string(dev)) {
