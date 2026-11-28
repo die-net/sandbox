@@ -164,6 +164,10 @@ type prober struct {
 	now func() time.Time
 	// sleep waits, between one scan and the next.
 	sleep func(time.Duration)
+	// giveUp is how long members may keep turning up, their number not
+	// falling, before the teardown gives up on them: giveUpAfter, which a test
+	// changes for its own teardowns through a prober hook.
+	giveUp time.Duration
 	// execPid is the pid of the sandbox-exec that was started to apply the
 	// profile, which is the pid of the command's group: only that process can be
 	// one that has not applied the profile yet. It is 0 if the caller does not
@@ -328,16 +332,20 @@ const (
 // purpose, to stay ahead of the signals, does not make the count fall for long.
 // So the teardown gives up when giveUpAfter has passed since the scan that found
 // the fewest members so far, and that scan found some. It does not count scans,
-// which a slow machine makes more of. They are variables so that a test can
-// change them.
+// which a slow machine makes more of. The waits are variables so that a test can
+// change them, and a test changes the give-up of its own teardowns through
+// prober.giveUp.
 var (
 	backoffStart = time.Millisecond
 	backoffMax   = 25 * time.Millisecond
-	giveUpAfter  = time.Second
 )
 
+// giveUpAfter is how long a teardown goes on finding members whose number does
+// not fall before it gives up on them (see above).
+const giveUpAfter = time.Second
+
 // run scans until one proves the sandbox empty, until members have been found
-// for giveUpAfter without their number falling, or until budget has passed, and
+// for p.giveUp without their number falling, or until budget has passed, and
 // says which. It returns how many scans it made. At least one scan is made,
 // whatever the budget.
 func (p prober) run(budget time.Duration) (scans int, out endKind) {
@@ -361,7 +369,7 @@ func (p prober) run(budget time.Duration) (scans int, out endKind) {
 		if next.killed > 0 {
 			if fewest == 0 || next.killed < fewest {
 				fewest, fewestAt = next.killed, now
-			} else if now.Sub(fewestAt) >= giveUpAfter {
+			} else if now.Sub(fewestAt) >= p.giveUp {
 				return scans, endMembers
 			}
 		}
