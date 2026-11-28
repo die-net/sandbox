@@ -1597,11 +1597,34 @@ func TestStartFailureEndsACommandWhoseStageDied(t *testing.T) {
 	if got, err := c.run.mark.processes(); err != nil || len(got) == 0 {
 		t.Fatalf("precondition: nothing runs under the profile after the stage was killed: %v, %v", got, err)
 	}
-	abortStart(c, c.run.cmd, c.run.mark, c.run.sent)
+	abortStart(c, c.run.cmd, c.run.mark, c.run.sent, true)
 	if got, err := c.run.mark.processes(); err != nil || len(got) != 0 {
 		t.Errorf("processes under the profile after Start's cleanup: %v, %v", got, err)
 	}
 	eventually(t, 5*time.Second, "the escapee outlived Start's cleanup", func() bool { return !alive(escapee) })
+}
+
+// A stage that replies that its setup failed has started nothing: it replies
+// so only before it starts sandbox-exec, and it runs outside the profile. So
+// Start's failure path ends the stage and makes no scan, which, with no
+// sandbox-exec pid to go by, every exiting process of the account makes
+// unclean, and so took up to its second while other tests ran.
+func TestStartRefusedByTheStageScansNothing(t *testing.T) {
+	t.Parallel()
+	for _, command := range []string{"/no/such/program", "no-such-program-xyz"} {
+		c, err := Command(t.Context(), Spec{Command: []string{command}, Home: realTemp(t)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Env = testEnv(shellPath)
+		if err := c.Start(); err == nil {
+			endAtCleanup(t, c)
+			t.Fatalf("%s: Start succeeded", command)
+		}
+		if n := c.run.callerScans.Load(); n != 0 {
+			t.Errorf("%s: Start's failure path made %d scans after the stage said it started nothing", command, n)
+		}
+	}
 }
 
 // Row: "Teardown": the command is a member whose parent, the stage, is not one,
