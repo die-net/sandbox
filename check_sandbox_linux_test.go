@@ -97,14 +97,32 @@ func TestCheckArgvHoldsNoSettings(t *testing.T) {
 		t.Run("spec="+strconv.FormatBool(withSpec), func(t *testing.T) {
 			t.Parallel()
 			const marker = "/nonexistent/argv-marker-7c1e"
-			// A proxy that accepts and never answers keeps the child
-			// running for netTimeout, long enough to be seen. It needs the
+			// A proxy that holds the child's connection, without an answer,
+			// until the poller below has seen the child keeps the child
+			// running for as long as that takes, and no longer. It needs the
 			// host's network.
 			silent, err := listenLocal()
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer silent.Close()
+			seen := make(chan struct{})
+			var seenOnce sync.Once
+			go func() {
+				for {
+					c, err := silent.Accept()
+					if err != nil {
+						return
+					}
+					go func() {
+						select {
+						case <-seen:
+						case <-t.Context().Done():
+						}
+						_ = c.Close()
+					}()
+				}
+			}()
 			var spec *Spec
 			if withSpec {
 				spec = &Spec{Home: t.TempDir(), Network: NetworkHost}
@@ -143,6 +161,7 @@ func TestCheckArgvHoldsNoSettings(t *testing.T) {
 						})
 						if isCheck {
 							children++
+							seenOnce.Do(func() { close(seen) })
 							if len(args) != 1 {
 								leaks = append(leaks, line)
 							}
