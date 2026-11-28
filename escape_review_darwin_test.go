@@ -1592,8 +1592,12 @@ func TestStartFailureEndsACommandWhoseStageDied(t *testing.T) {
 		t.Fatalf("the stage: %v", err)
 	}
 	// The stage is gone and ended nothing: its command, which left the group,
-	// still runs. Wait a moment for the kill to land, then see.
-	time.Sleep(300 * time.Millisecond)
+	// still runs. The kill has landed once the stage is a zombie, which it stays
+	// until abortStart reaps it.
+	eventually(t, 5*time.Second, "the killed stage never became a zombie", func() bool {
+		st, err := statPid(c.Pid())
+		return err == nil && st.Zombie
+	})
 	if got, err := c.run.mark.processes(); err != nil || len(got) == 0 {
 		t.Fatalf("precondition: nothing runs under the profile after the stage was killed: %v, %v", got, err)
 	}
