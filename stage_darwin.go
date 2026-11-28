@@ -127,9 +127,10 @@ type stageDone struct {
 // stageOptions changes what a stage does, for a test binary, which sets
 // stageOpts. A program runs the zero value.
 type stageOptions struct {
-	// beforeReply, if set, is called once sandbox-exec has started and before the
-	// stage replies, so that a test can end the stage there.
-	beforeReply func()
+	// beforeReply, if set, is called with sandbox-exec's pid once it has
+	// started and before the stage replies, so that a test can end the stage
+	// there and watch what that sandbox-exec does.
+	beforeReply func(pid int)
 	// proberHook, if set, changes the prober of the stage's teardowns, to make one
 	// that cannot prove the sandbox empty without a process that keeps ahead of
 	// it. The stage has no Cmd to carry a hook (see run.proberHook).
@@ -228,7 +229,7 @@ func supervise(opts stageOptions) (int, error) {
 		return 0, err
 	}
 	if opts.beforeReply != nil {
-		opts.beforeReply()
+		opts.beforeReply(st.group)
 	}
 	// The pipe stays open for the last message.
 	st.mu.Lock()
