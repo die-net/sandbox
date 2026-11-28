@@ -55,6 +55,10 @@ type run struct {
 	stageScans  int
 	callerScans atomic.Int64
 	watchScans  atomic.Int64
+	// watchActed is how many times the watch has acted on a stage that has
+	// gone: read its report and stood down, or made a teardown. A test waits for
+	// it, in place of a time that would hold some ticks of the watch.
+	watchActed atomic.Int64
 	// lifeline is the write end of the pipe the stage watches. Only this
 	// process holds it, and it is close-on-exec, so when this process goes,
 	// however it goes, the stage reads EOF and ends the command's group.
@@ -675,6 +679,7 @@ func (c *Cmd) watchStage() func() {
 			// that nothing else ends before Wait returns: Wait itself scans only after
 			// the output is closed, which a member may hold open.
 			if judgeReport(c.stageReport()) == reportEmpty {
+				c.run.watchActed.Add(1)
 				return
 			}
 			// Marker only: the group's number may be someone else's by now.
@@ -683,6 +688,7 @@ func (c *Cmd) watchStage() func() {
 			for {
 				scans, end := c.teardown()
 				c.run.watchScans.Add(int64(scans))
+				c.run.watchActed.Add(1)
 				if end == endEmpty {
 					return
 				}

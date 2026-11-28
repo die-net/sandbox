@@ -1293,8 +1293,11 @@ func TestWatchStageDoesNotScanAfterTheStageReported(t *testing.T) {
 			eventually(t, tc.timeout, "the stage to exit", func() bool {
 				return syscall.Kill(c.Pid(), 0) == syscall.ESRCH
 			})
-			// Several ticks of the watch, which is every 50 ms.
-			time.Sleep(400 * time.Millisecond)
+			// The watch's first tick after the stage went, at most 50 ms later, is
+			// the one that would scan.
+			eventually(t, tc.timeout, "the watch to act on the stage's exit", func() bool {
+				return c.run.watchActed.Load() >= 1
+			})
 			if n := c.run.callerScans.Load(); n != 0 {
 				t.Errorf("Wait made %d scans of its own for a stage that had reported", n)
 			}
