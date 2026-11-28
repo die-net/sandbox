@@ -1358,7 +1358,9 @@ func bindHold(e *escT, args []string) {
 	}
 	defer ln.Close()
 	fmt.Println("listening")
-	time.Sleep(2 * time.Second)
+	// Hold the address until the test closes the input, once every sandbox
+	// it started holds its own.
+	_, _ = io.Copy(io.Discard, os.Stdin)
 }
 
 // readFds prints, for descriptors 3 to args[0], what each holds.
@@ -2224,13 +2226,31 @@ func TestEscapeLoopbackIsPrivate(t *testing.T) {
 	t.Parallel()
 	cmds := make([]*Cmd, 0, 2)
 	outs := make([]*syncBuffer, 0, 2)
+	release := make([]*os.File, 0, 2)
 	for range 2 {
 		c, stdout, _ := escCmd(t.Context(), t, Spec{Loopback: 1}, "esc", "bind-hold", "127.0.0.1:4444")
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Stdin = r
 		if err := c.Start(); err != nil {
 			t.Fatal(err)
 		}
+		_ = r.Close()
+		t.Cleanup(func() { _ = w.Close() })
 		cmds = append(cmds, c)
 		outs = append(outs, stdout)
+		release = append(release, w)
+	}
+	// Both hold 127.0.0.1:4444 at once, each in a network of its own.
+	for i, out := range outs {
+		eventually(t, 10*time.Second, fmt.Sprintf("sandbox %d to listen", i), func() bool {
+			return strings.Contains(out.String(), "listening")
+		})
+	}
+	for _, w := range release {
+		_ = w.Close()
 	}
 	for i, c := range cmds {
 		if err := c.Wait(); err != nil {
