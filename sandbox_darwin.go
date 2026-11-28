@@ -452,8 +452,8 @@ func (c *Cmd) Start() error {
 	}
 	c.run.lifeline = lifeW
 	// From here the sandbox may be running, so a failure ends it.
-	fail := func(err error) error {
-		abortStart(c, cmd, mark, sent)
+	fail := func(err error, mayRun bool) error {
+		abortStart(c, cmd, mark, sent, mayRun)
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
 			return fmt.Errorf("the sandbox did not start: %w", ee)
@@ -463,10 +463,13 @@ func (c *Cmd) Start() error {
 	dec := json.NewDecoder(io.LimitReader(statR, 1<<16))
 	reply, err := readReply(dec)
 	if err != nil {
-		return fail(errors.New("the sandbox ended during setup"))
+		return fail(errors.New("the sandbox ended during setup"), true)
 	}
 	if reply.Error != "" {
-		return fail(errors.New(reply.Error))
+		// The stage replies with an error only for a setup that failed before it
+		// started sandbox-exec, and it runs outside the profile, so nothing of
+		// the sandbox runs.
+		return fail(errors.New(reply.Error), false)
 	}
 	// The pipe stays open: the stage's last message comes on it.
 	c.run.cmd, c.run.group, c.run.sent, c.run.mark = cmd, reply.Group, sent, mark
@@ -477,16 +480,23 @@ func (c *Cmd) Start() error {
 }
 
 // abortStart ends a sandbox that Start could not finish: it closes the
-// lifeline, kills the stage, and then ends whatever runs under the profile,
-// since the stage may have died before it read the lifeline, with a command
-// already running, and nothing else would end that. It waits for the stage and
-// for the settings writer.
-func abortStart(c *Cmd, cmd *exec.Cmd, mark marker, sent <-chan error) {
+// lifeline and kills the stage. mayRun is whether something of the sandbox may
+// run, which is so unless the stage replied that its setup failed: a stage
+// that died before it replied may have started a command, which nothing else
+// would end, so abortStart then ends whatever runs under the profile, and adds
+// its scans to the caller's. It waits for the stage and for the settings
+// writer.
+func abortStart(c *Cmd, cmd *exec.Cmd, mark marker, sent <-chan error, mayRun bool) {
 	c.stop()
 	_ = cmd.Process.Kill()
-	// The command is not known here, so a sandbox-exec of any pid may be the one
-	// that has yet to apply the profile.
-	mark.kill(time.Second, 0)
+	if mayRun {
+		// The command is not known here, so a sandbox-exec of any pid may be the
+		// one that has yet to apply the profile. Every exiting process of the
+		// account then makes a scan unclean, so on a busy machine this takes up
+		// to its second.
+		scans, _ := mark.kill(time.Second, 0)
+		c.run.callerScans.Add(int64(scans))
+	}
 	_ = cmd.Wait()
 	<-sent //nolint:errcheck // Start is already failing and returns its own error. This only waits for the settings writer to end.
 }
