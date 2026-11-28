@@ -37,6 +37,7 @@ import (
 func registerAPIModes() {
 	childModes["self-hello"] = func(args []string) int { fmt.Println("hello from", strings.Join(args, " ")); return 0 }
 	childModes["esc-run"] = escRunMode
+	escChecks["rlimit-cpu"] = cpuLimitCheck
 	escChecks["pwd"] = func(e *escT, _ []string) { wd, err := os.Getwd(); e.is("getwd", err); fmt.Println(wd) }
 	escChecks["env"] = func(*escT, []string) { fmt.Println(strings.Join(os.Environ(), "\n")) }
 	escChecks["exit"] = func(_ *escT, a []string) { n, _ := strconv.Atoi(a[0]); os.Exit(n) } //nolint:revive // deep-exit: the check exists to end the sandbox's command with a chosen status.
@@ -772,16 +773,18 @@ func TestAPIRun(t *testing.T) {
 
 func TestAPIRlimits(t *testing.T) {
 	t.Parallel()
-	// CPU ends a spinning shell with SIGXCPU at the soft limit. A program that
-	// ignores it is not ended by the hard limit on macOS, which
-	// TestGapCPULimitIgnorable shows.
-	r := sh(t, Spec{Rlimits: []Rlimit{{ResourceCPU, 1, 2}}}, "while :; do :; done")
-	if r.code != 128+int(syscall.SIGXCPU) {
-		t.Errorf("a spinning shell under RLIMIT_CPU ended with %d, want SIGXCPU: %s", r.code, r)
+	// CPU sends SIGXCPU at the soft limit. The check spins on every processor,
+	// so it reaches it in a fraction of a second, and catches the signal, which
+	// a program can also ignore: the hard limit does not end one that does on
+	// macOS, which TestGapCPULimitIgnorable shows.
+	if r := escResult(t, Spec{Rlimits: []Rlimit{{ResourceCPU, 1, 2}}}, "rlimit-cpu", "stop"); r.code != 0 {
+		t.Errorf("a spinning command under RLIMIT_CPU: %s", r)
+	} else {
+		checkCPULimitOutput(t, r.stdout, time.Second)
 	}
 	// FSIZE makes a write past it fail, with SIGXFSZ ignored by the shell.
 	home := realTemp(t)
-	r = sh(t, Spec{Home: home, Rlimits: []Rlimit{{ResourceFileSize, 4096, 4096}}},
+	r := sh(t, Spec{Home: home, Rlimits: []Rlimit{{ResourceFileSize, 4096, 4096}}},
 		`trap '' XFSZ; dd if=/dev/zero of="$1/big" bs=1024 count=64 2>&1; ls -l "$1/big" | awk '{print $5}'`, home)
 	if fi, err := os.Stat(filepath.Join(home, "big")); err != nil || fi.Size() > 4096 {
 		t.Errorf("RLIMIT_FSIZE did not hold: %v %v\n%s", fi, err, r)

@@ -114,7 +114,7 @@ var escChecks = map[string]func(e *escT, args []string){
 	"rlimit-fsize":  escRlimitFsize,
 	"rlimit-nofile": escRlimitNofile,
 	"rlimit-as":     escRlimitAs,
-	"rlimit-cpu":    func(*escT, []string) { spin() },
+	"rlimit-cpu":    cpuLimitCheck,
 	"rlimit-nproc":  escRlimitNproc,
 	"hold":          holdCheck,
 	"daemon":        daemonCheck,
@@ -1177,13 +1177,6 @@ func escGroups(e *escT, _ []string) {
 		return
 	}
 	fmt.Println(got)
-}
-
-// spin burns CPU until it is killed.
-func spin() {
-	for {
-		_ = strings.Repeat("x", 1000)
-	}
 }
 
 func escRlimitFsize(e *escT, args []string) {
@@ -2436,23 +2429,22 @@ func TestEscapeRlimitsEnforced(t *testing.T) {
 	})
 	t.Run("cpu time", func(t *testing.T) {
 		t.Parallel()
-		start := time.Now()
-		c, _, _ := escCmd(t.Context(), t, Spec{Rlimits: []Rlimit{{ResourceCPU, 1, 3}}}, "esc", "rlimit-cpu")
+		// The check spins on every processor, so it reaches the limits in a
+		// fraction of their CPU time. The soft limit sends SIGXCPU, which the
+		// check catches and reports, and the hard limit SIGKILL
+		// (check_process_timers in kernel/time/posix-cpu-timers.c).
+		c, stdout, stderr := escCmd(t.Context(), t, Spec{Rlimits: []Rlimit{{ResourceCPU, 1, 2}}}, "esc", "rlimit-cpu")
 		if err := c.Start(); err != nil {
 			t.Fatal(err)
 		}
 		err := c.Wait()
 		var ee *exec.ExitError
 		if !errors.As(err, &ee) {
-			t.Fatalf("Wait = %v, want the command killed", err)
+			t.Fatalf("Wait = %v, want the command killed: %s", err, stderr)
 		}
-		if d := time.Since(start); d > 15*time.Second {
-			t.Errorf("took %v to stop a 1 second CPU limit", d)
-		}
-		// The soft limit sends SIGXCPU, which a Go program ignores, and the
-		// hard limit SIGKILL.
-		if code := ee.ExitCode(); code != 128+int(unix.SIGXCPU) && code != 128+int(unix.SIGKILL) {
-			t.Errorf("exit code %d, want SIGXCPU's or SIGKILL's", code)
+		checkCPULimitOutput(t, stdout.String(), time.Second)
+		if code := ee.ExitCode(); code != 128+int(unix.SIGKILL) {
+			t.Errorf("exit code %d, want SIGKILL's from the hard limit: %s", code, stderr)
 		}
 	})
 }
