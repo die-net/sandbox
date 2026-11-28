@@ -514,10 +514,15 @@ func escBindOK(e *escT, args []string) {
 	}
 }
 
-// escBindDenied fails for each address in args that can be listened on.
+// escBindDenied fails for each address in args that can be listened on: a TCP
+// address, or unix: and a path for a unix socket.
 func escBindDenied(e *escT, args []string) {
 	for _, a := range args {
-		l, err := listen("tcp", a)
+		network, addr := "tcp", a
+		if p, ok := strings.CutPrefix(a, "unix:"); ok {
+			network, addr = "unix", p
+		}
+		l, err := listen(network, addr)
 		if err == nil {
 			e.failf("listen %s: worked", a)
 			_ = l.Close()
@@ -1567,10 +1572,10 @@ func TestEscapeUnixSockets(t *testing.T) {
 	// Under NetworkHost too.
 	spec.Network = NetworkHost
 	escRun(t, spec, "unix-connect", "ok:"+mcp, "no:"+other, "no:"+covered, "no:"+inDir, "no:"+inHome)
-	// Binding a socket is refused.
-	r := sh(t, spec, `/usr/bin/nc -l -U "$1/new.sock" 2>&1 & sleep 1; kill $! 2>/dev/null; ls "$1" 2>&1`, home)
-	if strings.Contains(r.stdout, "new.sock") {
-		t.Errorf("the sandbox bound a unix socket: %s", r)
+	// Binding a socket is refused, in the home the sandbox may write.
+	escRun(t, spec, "bind-denied", "unix:"+filepath.Join(home, "new.sock"))
+	if _, err := os.Lstat(filepath.Join(home, "new.sock")); err == nil {
+		t.Error("the sandbox bound a unix socket in its home")
 	}
 }
 
