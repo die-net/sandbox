@@ -62,8 +62,10 @@ const stageKillBeforeReplyEnv = "SANDBOX_TEST_STAGE_KILL_BEFORE_REPLY"
 // waits a fraction of a second.
 const stageNoKillEnv = "SANDBOX_TEST_STAGE_NO_KILL"
 
-// stageNoKillGiveUp is the stage's giveUpAfter under stageNoKillEnv, which a
-// test that wants ten scans or more needs room for. The give-up is measured in
+// stageNoKillGiveUp is the give-up (prober.giveUp) of the stage's teardown
+// under stageNoKillEnv, and of a caller's teardown that a test makes signal
+// nothing, in place of giveUpAfter. It leaves room for the ten scans or more
+// that such a test wants. The give-up is measured in
 // time, so every scan's own cost counts against it. Ten scans sleep 131 ms
 // between them (backoffStart doubling to backoffMax: 1, 2, 4, 8, 16, then 25
 // ms), which leaves 41 ms a scan for the scan itself and its sleep's
@@ -90,7 +92,7 @@ const stageFdDirEnv = "SANDBOX_TEST_STAGE_FD_DIR"
 // set by a package-level initializer, which Go runs before any init.
 var _ = setStageOptions()
 
-// setStageOptions sets stageOpts and giveUpAfter for a run of the test binary
+// setStageOptions sets stageOpts for a run of the test binary
 // as a stage. It returns nothing of use, since it exists for its effects.
 func setStageOptions() bool {
 	var hooks []func(*prober)
@@ -112,8 +114,7 @@ func setStageOptions() bool {
 		})
 	}
 	if os.Getenv(stageNoKillEnv) != "" {
-		hooks = append(hooks, func(p *prober) { p.kill = func(int) {} })
-		giveUpAfter = stageNoKillGiveUp
+		hooks = append(hooks, func(p *prober) { p.kill, p.giveUp = func(int) {}, stageNoKillGiveUp })
 	}
 	if os.Getenv(stageListOwnEnv) != "" {
 		hooks = append(hooks, func(p *prober) {

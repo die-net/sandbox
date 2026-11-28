@@ -60,6 +60,7 @@ type fakeSystem struct {
 func (f *fakeSystem) prober() prober {
 	f.clock = f.t0
 	return prober{
+		giveUp: giveUpAfter,
 		list: func() ([]int, error) {
 			f.listed++
 			return f.lists[min(f.listed, len(f.lists))-1], nil

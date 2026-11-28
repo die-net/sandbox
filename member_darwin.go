@@ -209,9 +209,10 @@ func (m marker) prober(execPid int) prober {
 		// have to leave the process that was checked and be given to another
 		// within the microseconds between the two, and forkproc hands pids out in
 		// sequence, skipping any in use (see killGroup in stage_darwin.go).
-		kill:  func(pid int) { _ = syscall.Kill(pid, syscall.SIGKILL) },
-		now:   time.Now,
-		sleep: time.Sleep,
+		kill:   func(pid int) { _ = syscall.Kill(pid, syscall.SIGKILL) },
+		now:    time.Now,
+		sleep:  time.Sleep,
+		giveUp: giveUpAfter,
 	}
 	return p
 }

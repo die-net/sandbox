@@ -329,7 +329,7 @@ func TestWaitGivesUpOnMembersItCannotEnd(t *testing.T) {
 	endAtCleanup(t, c) // ends what the no-op kill left
 	// The hook stays: it is on this test's own Cmd, and a Wait that waitWithin
 	// abandoned on a timeout may still read it, so no cleanup writes it.
-	c.run.proberHook = func(p *prober) { p.kill = func(int) {} }
+	c.run.proberHook = func(p *prober) { p.kill, p.giveUp = func(int) {}, stageNoKillGiveUp }
 	eventually(t, 5*time.Second, "the command did not start under the profile", func() bool {
 		in, _ := c.run.mark.member(c.run.group)
 		return in
@@ -342,8 +342,8 @@ func TestWaitGivesUpOnMembersItCannotEnd(t *testing.T) {
 	if !errors.Is(err, ErrSurvivors) {
 		t.Errorf("Wait: %v, want ErrSurvivors", err)
 	}
-	if d := time.Since(start); d < giveUpAfter || d > giveUpAfter+3*time.Second {
-		t.Errorf("Wait took %v, want about %v", d, giveUpAfter)
+	if d := time.Since(start); d < stageNoKillGiveUp || d > stageNoKillGiveUp+3*time.Second {
+		t.Errorf("Wait took %v, want about %v", d, stageNoKillGiveUp)
 	}
 	if n := callerSideScans(c); n < 10 {
 		t.Errorf("the caller made %d scans, want many", n)
