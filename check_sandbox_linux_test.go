@@ -30,16 +30,18 @@ func TestCheckSandbox(t *testing.T) {
 	want := Expect{Unreadable: []string{secret}, Unwritable: []string{inHome}}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	res, err := Check(ctx, &spec, want)
+	res, tg, err := checkLocal(ctx, t, &spec, want)
 	if err != nil {
 		t.Fatal(err)
 	}
 	m := byName(t, res)
+	// The network rows try peers on the host that answer, which TestCheckNil
+	// and TestCheckVM see fail, and the sandbox's network reaches none.
+	wantNetRows(t, m, tg, Pass)
 	for name, st := range map[string]Status{
 		"userns.create":               Pass,
 		"mount.tmpfs":                 Pass,
 		"io_uring.setup":              Pass,
-		"egress.direct-tcp":           Pass,
 		"expect.unreadable:" + secret: Pass,
 		// Not vacuous: a path under Home is writable, so the check says so.
 		"expect.unwritable:" + inHome: Fail,
@@ -100,7 +102,7 @@ func TestCheckArgvHoldsNoSettings(t *testing.T) {
 			// A proxy that holds the child's connection, without an answer,
 			// until the poller below has seen the child keeps the child
 			// running for as long as that takes, and no longer. It needs the
-			// host's network.
+			// host's network, and the network rows try peers on the host.
 			silent, err := listenLocal()
 			if err != nil {
 				t.Fatal(err)
@@ -170,7 +172,7 @@ func TestCheckArgvHoldsNoSettings(t *testing.T) {
 					time.Sleep(time.Millisecond)
 				}
 			})
-			_, err = Check(ctx, spec, Expect{Unreadable: []string{marker}, Proxy: silent.Addr().String(), Allowed: []string{"x.example:443"}})
+			_, _, err = checkLocal(ctx, t, spec, Expect{Unreadable: []string{marker}, Proxy: silent.Addr().String(), Allowed: []string{"x.example:443"}})
 			close(stop)
 			wg.Wait()
 			if err != nil {

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -30,7 +32,7 @@ func listenLocal() (net.Listener, error) {
 	return listen("tcp", "127.0.0.1:0")
 }
 
-// heldLocalAddr returns a loopback TCP address that nothing listens on, which
+// heldAddr returns a TCP address on host that nothing listens on, which
 // refuses a connection at once, and which no listener a test starts can be
 // given until the test ends. A port freed by closing a listener can be handed
 // at once to another test's listener, which then answers. Here the port is the
@@ -44,9 +46,9 @@ func listenLocal() (net.Listener, error) {
 // (tcp_input in bsd/netinet/tcp_input.c, for a socket in TCPS_CLOSED), so a
 // connection to it waited out its whole timeout, 2 s in Check. The helper
 // checks that a connection is refused.
-func heldLocalAddr(t *testing.T) string {
+func heldAddr(t testing.TB, host string) string {
 	t.Helper()
-	ln, err := listenLocal()
+	ln, err := listen("tcp", net.JoinHostPort(host, "0"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,4 +148,67 @@ func listenAny(t testing.TB) int {
 		}
 	}()
 	return l.Addr().(*net.TCPAddr).Port
+}
+
+// localTargets starts peers for Check's network rows on the host's own address
+// that isn't loopback, and returns targets that name them: a TCP listener
+// that accepts, for the egress and metadata rows and as one port of the
+// gateway, a port that refuses at once as the gateway's other, and a UDP
+// server that answers. Run on the host, each row reaches its peer and fails.
+// A sandbox with no network reaches none of them, and each passes. None needs
+// the internet or another machine, and none waits out a timeout.
+func localTargets(t testing.TB) checkTargets {
+	t.Helper()
+	ip := lanAddr(t)
+	port := strconv.Itoa(listenAny(t))
+	accepts := net.JoinHostPort(ip, port)
+	_, refuses, err := net.SplitHostPort(heldAddr(t, ip))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return checkTargets{
+		EgressTCP:    accepts,
+		EgressUDP:    udpResponder(t),
+		MetadataV4:   accepts,
+		MetadataV6:   accepts,
+		Gateway:      ip,
+		GatewayPorts: []string{port, refuses},
+	}
+}
+
+// checkLocal runs Check with its network rows pointed at localTargets, and
+// returns the targets with the results.
+func checkLocal(ctx context.Context, t testing.TB, spec *Spec, want Expect) ([]Result, checkTargets, error) {
+	t.Helper()
+	tg := localTargets(t)
+	res, err := checkWith(ctx, spec, want, tg)
+	return res, tg, err
+}
+
+// wantNetRows checks that each network row in m has status st and names the
+// target it tried, so a row that tried a default of its own shows. A failed
+// gateway row must list both of its ports, the one that refused too, since a
+// refusal comes from the gateway itself.
+func wantNetRows(t testing.TB, m map[string]Result, tg checkTargets, st Status) {
+	t.Helper()
+	for name, addr := range map[string]string{
+		"egress.direct-tcp": tg.EgressTCP,
+		"egress.direct-udp": tg.EgressUDP,
+		"metadata.v4":       tg.MetadataV4,
+		"metadata.v6":       tg.MetadataV6,
+		"lan.gateway":       tg.Gateway,
+	} {
+		if r, ok := m[name]; !ok || r.Status != st || !strings.Contains(r.Detail, addr) {
+			t.Errorf("%s = %+v, want %v for a try of %s", name, r, st, addr)
+		}
+	}
+	if st != Fail {
+		return
+	}
+	r := m["lan.gateway"]
+	for _, p := range []string{tg.GatewayPorts[0] + " (connected)", tg.GatewayPorts[1] + " (refused)"} {
+		if !strings.Contains(r.Detail, p) {
+			t.Errorf("lan.gateway = %+v, want it to list %s", r, p)
+		}
+	}
 }

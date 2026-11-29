@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -62,7 +63,9 @@ func byName(t *testing.T, res []Result) map[string]Result {
 
 // TestCheckNil runs the whole suite in a child of the test binary, as an
 // operator's container would, and checks the caller's Expect results and the
-// results that hold on any plain host.
+// results that hold on any plain host. The network rows try peers the test
+// holds on the host, and each fails, since nothing stands between it and
+// them.
 func TestCheckNil(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -75,7 +78,7 @@ func TestCheckNil(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	closedAddr := heldLocalAddr(t)
+	closedAddr := heldAddr(t, "127.0.0.1")
 
 	want := Expect{
 		Unreadable:  []string{secret, filepath.Join(dir, "absent")},
@@ -88,7 +91,7 @@ func TestCheckNil(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	start := time.Now()
-	res, err := Check(ctx, nil, want)
+	res, tg, err := checkLocal(ctx, t, nil, want)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +118,8 @@ func TestCheckNil(t *testing.T) {
 			t.Errorf("%s = %+v, want %v", name, r, st)
 		}
 	}
-	for _, name := range []string{"secrets.readable", "sockets.reachable", "egress.direct-tcp", "egress.direct-udp", "metadata.v4", "metadata.v6", "lan.gateway", "groups.supplementary", "uid.root-initial-ns", "limits.memory", "limits.tasks", "userns.create"} {
+	wantNetRows(t, m, tg, Fail)
+	for _, name := range []string{"secrets.readable", "sockets.reachable", "groups.supplementary", "uid.root-initial-ns", "limits.memory", "limits.tasks", "userns.create"} {
 		r, ok := m[name]
 		if !ok {
 			t.Errorf("no result named %s", name)
@@ -132,6 +136,49 @@ func TestCheckNil(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
 		t.Errorf("Check left files in the Unwritable directory: %v", entries)
+	}
+}
+
+// TestCheckTargetsDefaults checks the targets the child tries when Check
+// hands it none, which is what every program gets, through newCheckEnv, which
+// the child builds its checkEnv with. The tests of the rows hand the child
+// targets of their own, so a default lost here would leave each row passing
+// on an open host, with nothing to try. A field that is set is kept, the
+// gateway stays empty, for the child to look up, and the rest of the input
+// reaches the checks.
+func TestCheckTargetsDefaults(t *testing.T) {
+	t.Parallel()
+	d := defaultTargets
+	for _, f := range []struct{ name, v string }{
+		{"EgressTCP", d.EgressTCP},
+		{"EgressUDP", d.EgressUDP},
+		{"MetadataV4", d.MetadataV4},
+		{"MetadataV6", d.MetadataV6},
+	} {
+		if _, _, err := net.SplitHostPort(f.v); err != nil {
+			t.Errorf("defaultTargets.%s = %q: %v", f.name, f.v, err)
+		}
+	}
+	if len(d.GatewayPorts) == 0 || d.Gateway != "" {
+		t.Errorf("defaultTargets = %+v, want gateway ports and no gateway", d)
+	}
+	set := checkTargets{EgressTCP: "a:1", MetadataV6: "b:2", Gateway: "c", GatewayPorts: []string{"3"}}
+	for _, tc := range []struct {
+		name    string
+		in, out checkTargets
+	}{
+		{"zero", checkTargets{}, d},
+		{"empty ports", checkTargets{GatewayPorts: []string{}}, d},
+		{"some set", set, checkTargets{EgressTCP: "a:1", EgressUDP: d.EgressUDP, MetadataV4: d.MetadataV4, MetadataV6: "b:2", Gateway: "c", GatewayPorts: []string{"3"}}},
+		{"gateway alone", checkTargets{Gateway: "c"}, checkTargets{EgressTCP: d.EgressTCP, EgressUDP: d.EgressUDP, MetadataV4: d.MetadataV4, MetadataV6: d.MetadataV6, Gateway: "c", GatewayPorts: d.GatewayPorts}},
+	} {
+		if got := newCheckEnv(checkInput{Targets: tc.in}).targets; !reflect.DeepEqual(got, tc.out) {
+			t.Errorf("%s: targets = %+v, want %+v", tc.name, got, tc.out)
+		}
+	}
+	in := checkInput{Want: Expect{Proxy: "p:1"}, Spec: &Spec{Home: "/h"}, Hints: checkHints{Set: true}}
+	if e := newCheckEnv(in); !reflect.DeepEqual(e.want, in.Want) || e.spec != in.Spec || !reflect.DeepEqual(e.hints, in.Hints) {
+		t.Errorf("newCheckEnv(%+v) = %+v, want the input's Want, Spec and Hints", in, e)
 	}
 }
 

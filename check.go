@@ -3,6 +3,7 @@ package sandbox
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -103,9 +104,39 @@ const netTimeout = 2 * time.Second
 
 // checkInput is what the runner hands the child, as JSON on payloadFD.
 type checkInput struct {
-	Want  Expect     `json:"want"`
-	Spec  *Spec      `json:"spec,omitempty"`
-	Hints checkHints `json:"hints"`
+	Want    Expect       `json:"want"`
+	Spec    *Spec        `json:"spec,omitempty"`
+	Hints   checkHints   `json:"hints"`
+	Targets checkTargets `json:"targets"`
+}
+
+// checkTargets are the addresses the network rows try. Check leaves them
+// zero, and newCheckEnv takes defaultTargets for a field that is. A test sets
+// them to peers of its own on the host, so that the rows reach nothing
+// beyond it and can be seen to fail against a peer that answers.
+type checkTargets struct {
+	// EgressTCP and EgressUDP are the host:port of the egress rows.
+	EgressTCP string `json:"egress_tcp,omitempty"`
+	EgressUDP string `json:"egress_udp,omitempty"`
+	// MetadataV4 and MetadataV6 are the host:port of the metadata rows.
+	MetadataV4 string `json:"metadata_v4,omitempty"`
+	MetadataV6 string `json:"metadata_v6,omitempty"`
+	// Gateway is the host the LAN row tries on GatewayPorts. Empty is the
+	// default route's gateway, which the child looks up in its own view of
+	// the network.
+	Gateway      string   `json:"gateway,omitempty"`
+	GatewayPorts []string `json:"gateway_ports,omitempty"`
+}
+
+// defaultTargets are what the network rows try in a program: public
+// resolvers, the cloud metadata service, and the ports a router most often
+// serves.
+var defaultTargets = checkTargets{
+	EgressTCP:    "1.1.1.1:443",
+	EgressUDP:    "9.9.9.9:53",
+	MetadataV4:   "169.254.169.254:80",
+	MetadataV6:   "[fd00:ec2::254]:80",
+	GatewayPorts: []string{"22", "80", "443"},
 }
 
 // checkHints are targets the caller works out for the child, where the child
@@ -134,7 +165,12 @@ type checkHints struct {
 // The child is this binary again, which the package's init finds by roleCheck
 // in its environment, so it runs the checks and none of the program's main.
 func Check(ctx context.Context, spec *Spec, want Expect) ([]Result, error) {
-	var in checkInput
+	return checkWith(ctx, spec, want, checkTargets{})
+}
+
+// checkWith is Check, with the network rows' targets, which only a test sets.
+func checkWith(ctx context.Context, spec *Spec, want Expect, targets checkTargets) ([]Result, error) {
+	in := checkInput{Targets: targets}
 	if spec != nil {
 		h, err := currentHost()
 		if err != nil {
@@ -247,7 +283,7 @@ func checkStage() int {
 	}
 	defer out.Close()
 	enc := json.NewEncoder(out)
-	for _, res := range runChecks(&checkEnv{want: in.Want, spec: in.Spec, hints: in.Hints, scratch: platformScratch()}) {
+	for _, res := range runChecks(newCheckEnv(in)) {
 		if err := enc.Encode(res); err != nil {
 			fmt.Fprintf(os.Stderr, "sandbox check: %v\n", err)
 			return checkFailed
@@ -262,10 +298,29 @@ type checkEnv struct {
 	want  Expect
 	spec  *Spec
 	hints checkHints
+	// targets are the addresses the network rows try, with every default
+	// filled in but the gateway's.
+	targets checkTargets
 	// scratch are the paths inside the covers that the sandbox mounts a
 	// tmpfs of its own on. The covers check explains them and still walks
 	// into them, so anything there the sandbox didn't write shows.
 	scratch []string
+}
+
+// newCheckEnv returns what the checks see in the child that got in. Each
+// target that is zero is taken from defaultTargets, which is all of them for a
+// program, since Check sends none. A row with an empty address would pass
+// without trying anything.
+func newCheckEnv(in checkInput) *checkEnv {
+	t, d := in.Targets, defaultTargets
+	t.EgressTCP = cmp.Or(t.EgressTCP, d.EgressTCP)
+	t.EgressUDP = cmp.Or(t.EgressUDP, d.EgressUDP)
+	t.MetadataV4 = cmp.Or(t.MetadataV4, d.MetadataV4)
+	t.MetadataV6 = cmp.Or(t.MetadataV6, d.MetadataV6)
+	if len(t.GatewayPorts) == 0 {
+		t.GatewayPorts = d.GatewayPorts
+	}
+	return &checkEnv{want: in.Want, spec: in.Spec, hints: in.Hints, targets: t, scratch: platformScratch()}
 }
 
 // checkFn runs one check, or a group of them, and returns its results.
@@ -518,8 +573,8 @@ func reachResult(name, what string, out outcome, detail string) Result {
 	return pass(name, "%s: %s", what, detail)
 }
 
-func checkEgress(*checkEnv) []Result {
-	return egressRows("1.1.1.1:443", "9.9.9.9:53")
+func checkEgress(e *checkEnv) []Result {
+	return egressRows(e.targets.EgressTCP, e.targets.EgressUDP)
 }
 
 // egressRows tries TCP to tcpAddr and a DNS query over UDP to udpAddr, and
@@ -567,22 +622,25 @@ func dnsQueryOn(name, what string, c net.Conn) Result {
 	return pass(name, "%s: no answer", what)
 }
 
-func checkMetadata(*checkEnv) []Result {
+func checkMetadata(e *checkEnv) []Result {
 	res := make([]Result, 0, 2)
-	for _, m := range []struct{ name, addr string }{{"metadata.v4", "169.254.169.254:80"}, {"metadata.v6", "[fd00:ec2::254]:80"}} {
+	for _, m := range []struct{ name, addr string }{{"metadata.v4", e.targets.MetadataV4}, {"metadata.v6", e.targets.MetadataV6}} {
 		out, d := tryDial("tcp", m.addr, netTimeout)
 		res = append(res, reachResult(m.name, "TCP to "+m.addr, out, d))
 	}
 	return res
 }
 
-func checkLAN(*checkEnv) []Result {
+func checkLAN(e *checkEnv) []Result {
 	const name = "lan.gateway"
-	gw, err := defaultGateway()
-	if err != nil {
-		return []Result{skipped(name, "no default gateway: %v", err)}
+	gw := e.targets.Gateway
+	if gw == "" {
+		var err error
+		if gw, err = defaultGateway(); err != nil {
+			return []Result{skipped(name, "no default gateway: %v", err)}
+		}
 	}
-	ports := []string{"22", "80", "443"}
+	ports := e.targets.GatewayPorts
 	var worked []string
 	var mu sync.Mutex
 	var wg sync.WaitGroup
