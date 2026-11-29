@@ -153,7 +153,7 @@ func leakMode(args []string) (code int) {
 		c.Env = testEnv()
 		err = c.Start()
 		if err == nil {
-			_ = c.run.lifeline.Close()
+			_ = c.run.lifeline.close()
 			_ = c.Wait()
 			return fail("Start succeeded")
 		}
@@ -1442,7 +1442,7 @@ func TestAPICgroupFD(t *testing.T) {
 	} else if err != nil {
 		t.Fatalf("%v: %s", err, stderr)
 	}
-	defer func() { _ = c.run.lifeline.Close(); _ = c.Wait() }()
+	defer func() { _ = c.run.lifeline.close(); _ = c.Wait() }()
 	for _, pid := range []int{c.run.cmd.Process.Pid, c.Pid()} {
 		cg, _ := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cgroup")
 		if !strings.HasSuffix(strings.TrimSpace(string(cg)), filepath.Base(made)) {
@@ -1504,7 +1504,7 @@ func TestAPIPid(t *testing.T) {
 		t.Fatal(err)
 	}
 	pid := c.Pid()
-	defer func() { _ = c.run.lifeline.Close(); _ = c.Wait() }()
+	defer func() { _ = c.run.lifeline.close(); _ = c.Wait() }()
 	if pid <= 1 || pid == c.run.cmd.Process.Pid {
 		t.Fatalf("Pid = %d, bubblewrap is %d", pid, c.run.cmd.Process.Pid)
 	}
@@ -1765,7 +1765,7 @@ func TestAPIFootprint(t *testing.T) {
 	if err := c.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = c.run.lifeline.Close(); _ = c.Wait() }()
+	defer func() { _ = c.run.lifeline.close(); _ = c.Wait() }()
 	eventually(t, 20*time.Second, "the command did not touch its memory", func() bool { return strings.Contains(stdout.String(), "touched") })
 	fp, err := c.Footprint()
 	if err != nil {

@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -33,12 +34,14 @@ type run struct {
 	started, waited bool
 	cmd             *exec.Cmd
 	pid             int
-	// lifeline is the write end of the pipe pid 1 watches. Only this
-	// process holds it, and it is close-on-exec, so when this process
-	// goes, however it goes, pid 1 reads EOF and ends the sandbox.
-	lifeline  *os.File
-	sent      <-chan error
-	listeners []net.Listener
+	// lifeline is the write end of the pipe pid 1 watches, which ends the
+	// sandbox when it closes.
+	lifeline *lifeline
+	// stopExitWatch ends the watch of bubblewrap's exit that Start leaves
+	// armed, and waits for it.
+	stopExitWatch func()
+	sent          <-chan error
+	listeners     []net.Listener
 	// tty is the terminal whose foreground the sandbox took, if any.
 	tty *terminal
 }
@@ -173,11 +176,15 @@ func (c *Cmd) Start() error {
 	// What the parent keeps is closed on any failure below, and what
 	// bubblewrap is given is closed by the launch.
 	var parent []*os.File
+	var life *lifeline
 	ok := false
 	defer func() {
 		if !ok {
 			for _, f := range parent {
 				_ = f.Close()
+			}
+			if life != nil {
+				_ = life.close()
 			}
 		}
 	}()
@@ -186,12 +193,12 @@ func (c *Cmd) Start() error {
 		return err
 	}
 	parent = append(parent, infoR)
-	lifeR, lifeW, err := os.Pipe()
+	var lifeR *os.File
+	lifeR, life, err = newLifeline()
 	if err != nil {
 		_ = infoW.Close()
 		return err
 	}
-	parent = append(parent, lifeW)
 	ctlP, ctlC, err := socketpair()
 	if err != nil {
 		_ = infoW.Close()
@@ -282,9 +289,27 @@ func (c *Cmd) Start() error {
 	// then, and getppid can't tell pid 1 that it has, since bubblewrap is
 	// outside pid 1's pid namespace (getppid in kernel/sys.c gives 0 for a
 	// parent there).
-	stopWatch, watchErr := watchExit(cmd.Process.Pid, func() {
-		_ = killProcessGroup(cmd.Process.Pid)
-		_ = lifeW.Close()
+	//
+	// The watch outlives a successful Start, and from then on only closes
+	// the lifeline, so a Cmd dropped without Wait doesn't hold it until this
+	// process exits, and holds the listeners, so the runtime doesn't close
+	// them while the command may still dial them. Its kill is for Start
+	// alone: once Start has returned, Wait may reap bubblewrap, and the
+	// group's number may then be another's. starting and held are read under
+	// mu, which Start takes to clear the one and set the other, so no kill
+	// comes after.
+	var mu sync.Mutex
+	starting := true
+	var held []net.Listener
+	pid := cmd.Process.Pid
+	stopWatch, watchErr := watchExit(pid, func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if starting {
+			_ = killProcessGroup(pid)
+		}
+		_ = life.close()
+		runtime.KeepAlive(held)
 	})
 	if watchErr != nil {
 		stopWatch = func() {}
@@ -303,7 +328,7 @@ func (c *Cmd) Start() error {
 		err = writer.cause(err)
 		stopWatch()
 		_ = killProcessGroup(cmd.Process.Pid)
-		_ = lifeW.Close()
+		_ = life.close()
 		waitErr := cmd.Wait()
 		c.run.giveBackTerminal(cmd.Process.Pid)
 		<-sent            //nolint:errcheck // Start is already failing and returns its own error. This only waits for the writer of bubblewrap's options to end.
@@ -340,12 +365,15 @@ func (c *Cmd) Start() error {
 		}
 		return fail(err)
 	}
-	stopWatch()
+	mu.Lock()
+	starting, held = false, listeners
+	mu.Unlock()
 	// Nothing more on the control socket is read. Pid 1 closes its end once
 	// it has sent this, and the command never held it.
 	_ = ctlP.Close()
 	_ = infoR.Close()
-	c.run.cmd, c.run.pid, c.run.lifeline, c.run.sent, c.run.listeners = cmd, info.ChildPid, lifeW, sent, listeners
+	c.run.cmd, c.run.pid, c.run.lifeline, c.run.sent, c.run.listeners = cmd, info.ChildPid, life, sent, listeners
+	c.run.stopExitWatch = stopWatch
 	ok = true
 	return nil
 }
@@ -420,10 +448,12 @@ func killProcessGroup(pid int) error {
 // (pidfd_poll in kernel/fork.c), and a pidfd has no check_flags to refuse
 // O_NONBLOCK (setfl in fs/fcntl.c). The pidfd os/exec holds for the child
 // shares no open file with it, so its blocking wait is unchanged. The watch
-// only keeps Start from hanging and enforces nothing, so where the host gives
-// no pidfds (pidfdUnsupported) there is no watch and Start goes on, as os
-// does without them. Any other failure, such as a descriptor limit, is an
-// error, which fails Start as such a limit would anywhere else in it.
+// keeps Start from hanging, and after Start closes the lifeline of a Cmd that
+// nobody waits for. It enforces nothing, so where the host gives no pidfds
+// (pidfdUnsupported) there is no watch and Start goes on, as os does without
+// them, and a dropped Cmd holds its lifeline until this process exits. Any
+// other failure, such as a descriptor limit, is an error, which fails Start as
+// such a limit would anywhere else in it.
 func watchExit(pid int, exited func()) (stop func(), err error) {
 	pidfd, err := unix.PidfdOpen(pid, 0)
 	if pidfdUnsupported(err) {
@@ -446,6 +476,10 @@ func watchExit(pid int, exited func()) (stop func(), err error) {
 	go func() {
 		defer close(done)
 		if err := rc.Read(pidfdExited); err == nil {
+			// The pidfd is closed here too, so a watch that nobody stops
+			// holds nothing once the process has gone. A close from stop
+			// as well returns an error and does nothing.
+			_ = f.Close()
 			exited()
 		}
 	}()
@@ -496,8 +530,9 @@ func (c *Cmd) Wait() error {
 	}
 	c.run.waited = true
 	err := c.run.cmd.Wait()
+	c.run.stopExitWatch()
 	c.run.giveBackTerminal(c.run.cmd.Process.Pid)
-	_ = c.run.lifeline.Close()
+	_ = c.run.lifeline.close()
 	// A write fails only when bubblewrap exited before it read everything,
 	// which its status already says.
 	if serr := <-c.run.sent; serr != nil && err == nil {

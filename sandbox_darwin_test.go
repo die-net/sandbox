@@ -511,3 +511,68 @@ func args(t testing.TB, pids []int) []string {
 	}
 	return out
 }
+
+// watchExit calls exited for a child that has exited, unreaped, which the
+// registration doesn't find (ESRCH), and for one that exits after the watch is
+// armed. Stopped while the child runs, it returns at once and calls nothing.
+func TestWatchExitDarwin(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// before is whether the child exits before the watch starts, and
+		// stop whether the watch is stopped while the child still runs.
+		before, stop bool
+	}{
+		{"exited before", true, false},
+		{"exits after", false, false},
+		{"stopped first", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cmd := exec.CommandContext(t.Context(), "/bin/sleep", "1000")
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			pid := cmd.Process.Pid
+			t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+			if tc.before {
+				_ = cmd.Process.Kill()
+				eventually(t, 10*time.Second, "the child did not become a zombie", func() bool {
+					p, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
+					return err == nil && p.Proc.P_stat == stateZombie
+				})
+			}
+			exited := make(chan struct{})
+			stop, err := watchExit(pid, func() { close(exited) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.stop {
+				stopped := make(chan struct{})
+				go func() { stop(); close(stopped) }()
+				select {
+				case <-stopped:
+				case <-time.After(10 * time.Second):
+					t.Fatal("stop did not return while the child ran")
+				}
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+				select {
+				case <-exited:
+					t.Error("a watch that was stopped called exited")
+				default:
+				}
+				return
+			}
+			if !tc.before {
+				_ = cmd.Process.Kill()
+			}
+			select {
+			case <-exited:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the watch missed the exit")
+			}
+			stop()
+		})
+	}
+}
