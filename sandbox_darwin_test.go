@@ -17,7 +17,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"net"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -203,21 +202,6 @@ func TestMain(m *testing.M) {
 	// Only for the tests' process: a child mode prints its own environment.
 	noRaceExitSleepForChildren()
 	os.Exit(m.Run())
-}
-
-// listen is net.Listen with a context that is never canceled, for the same
-// reason.
-func listen(network, addr string) (net.Listener, error) {
-	var lc net.ListenConfig
-	return lc.Listen(context.Background(), network, addr)
-}
-
-// listenPacket is net.ListenPacket with a context that is never canceled, for
-// the helpers and the processes the tests run inside a sandbox, which have no
-// context of their own to give.
-func listenPacket(network, addr string) (net.PacketConn, error) {
-	var lc net.ListenConfig
-	return lc.ListenPacket(context.Background(), network, addr)
 }
 
 // shellPath is what a shell script in a sandbox finds its tools by, since the
