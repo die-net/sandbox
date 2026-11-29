@@ -50,7 +50,8 @@ Tests must run, and check what they claim, on a minimal host with no network.
 
 ## Go
 
-- Wrap errors with a short lowercase context: `fmt.Errorf("start bubblewrap: %w", err)`.- The library never logs. It returns errors, and `Probe` and `Check` report what they find.
+- Wrap errors with a short lowercase context: `fmt.Errorf("start bubblewrap: %w", err)`.
+- The library never logs. It returns errors, and `Probe` and `Check` report what they find.
 - Tests use the standard `testing` package, not testify. Several cases go in a table: `for _, tc := range []struct{...}{...}`.
 - Every exported identifier has a doc comment. A field whose meaning or zero value is not obvious has one too. Comments say what a thing is for and why, in full sentences.
 - Test-only helpers, fakes, flags, and logic live in `_test.go` files. A production file may hold a small hook that only a test sets (a func field or option that's nil or defaults to production behavior), with no test logic behind it. An environment variable a test reads is read in `TestMain` or the test, never by the library.
