@@ -171,6 +171,13 @@ func TestCheckCatchesEscapesDarwin(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 
+	// One run with no sandbox, whose rows the subtests read.
+	bareRes, _, err := checkLocal(ctx, t, nil, Expect{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bare := byName(t, bareRes)
+
 	// The rows that look for the caller's own secrets, sockets, signals and
 	// writable directories each fail when the guarantee is broken, and pass when
 	// it holds, so none is a row that passes whatever happens.
@@ -182,11 +189,7 @@ func TestCheckCatchesEscapesDarwin(t *testing.T) {
 		if r := byName(t, res)["secrets.readable"]; r.Status != Fail || !strings.Contains(r.Detail, filepath.Join(userHome, ".ssh")) {
 			t.Errorf("a home shown by Read: %+v", r)
 		}
-		res, _, err = checkLocal(ctx, t, nil, Expect{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if r := byName(t, res)["secrets.readable"]; r.Status != Fail {
+		if r := bare["secrets.readable"]; r.Status != Fail {
 			t.Errorf("no sandbox: %+v", r)
 		}
 	})
@@ -199,22 +202,14 @@ func TestCheckCatchesEscapesDarwin(t *testing.T) {
 		if r := byName(t, res)["sockets.reachable"]; r.Status != Fail || !strings.Contains(r.Detail, sock) {
 			t.Errorf("a socket shown by Write: %+v", r)
 		}
-		res, _, err = checkLocal(ctx, t, nil, Expect{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if r := byName(t, res)["sockets.reachable"]; r.Status != Fail {
+		if r := bare["sockets.reachable"]; r.Status != Fail {
 			t.Errorf("no sandbox: %+v", r)
 		}
 	})
 	t.Run("proc.signal", func(t *testing.T) {
 		// With no sandbox the process can signal the caller's processes, which
 		// are of its uid. The first it tries is its parent.
-		res, _, err := checkLocal(ctx, t, nil, Expect{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if r := byName(t, res)["proc.signal"]; r.Status != Fail {
+		if r := bare["proc.signal"]; r.Status != Fail {
 			t.Errorf("no sandbox: %+v", r)
 		}
 		// And its candidates are this account's processes first, whose refusal
