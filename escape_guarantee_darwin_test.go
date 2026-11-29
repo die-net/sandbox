@@ -138,82 +138,12 @@ func gotSignals(dir string) string {
 	return strings.TrimSpace(string(b))
 }
 
-// lanIP returns an IPv4 address of this host that is neither loopback nor
-// link-local, or "" if it has none.
-func lanIP() string {
-	addrs, _ := net.InterfaceAddrs()
-	for _, a := range addrs {
-		if ip, ok := a.(*net.IPNet); ok && ip.IP.To4() != nil && !ip.IP.IsLoopback() && !ip.IP.IsLinkLocalUnicast() {
-			return ip.IP.String()
-		}
-	}
-	return ""
-}
-
-// lanAddr returns lanIP, and fails the test if the host has no such address.
-// The tests use it as an address of the host's own that is not loopback, and
-// as a target outside the sandbox that needs no internet. A host without one
-// can't run them, and the test says so rather than pass without them.
-func lanAddr(t testing.TB) string {
-	t.Helper()
-	ip := lanIP()
-	if ip == "" {
-		t.Fatal("this host has no IPv4 address but loopback and link-local ones, and the test needs one as a target outside the sandbox")
-	}
-	return ip
-}
-
 // offHost is an address that is not the host's and that nothing answers:
 // 192.0.2.1, in TEST-NET-1, which RFC 5737 reserves for documentation, so no
 // network routes it to anyone. The profile refuses a connection it doesn't
 // allow at once, with EPERM, while one it lets out times out or finds no
 // route, which tells the two apart with no internet.
 const offHost = "192.0.2.1"
-
-// udpResponder starts a UDP server on the host's LAN address that answers each
-// datagram with 12 bytes, the size of a DNS header, and returns its address. A
-// sandbox that gets an answer reached it.
-func udpResponder(t testing.TB) string {
-	t.Helper()
-	c, err := listenPacket("udp4", net.JoinHostPort(lanAddr(t), "0"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = c.Close() })
-	go func() {
-		var buf [512]byte
-		for {
-			_, from, err := c.ReadFrom(buf[:])
-			if err != nil {
-				return
-			}
-			_, _ = c.WriteTo(make([]byte, 12), from)
-		}
-	}()
-	return c.LocalAddr().String()
-}
-
-// listenAny starts a TCP listener on all addresses of the host, which a
-// connection to 127.0.0.1, ::1 and the LAN address each reach, that accepts
-// and closes. It returns the port.
-func listenAny(t testing.TB) int {
-	t.Helper()
-	l, err := listen("tcp", ":0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = l.Close() })
-	go func() {
-		for {
-			c, err := l.Accept()
-			if err != nil {
-				return
-			}
-			_ = c.Close()
-		}
-	}()
-	return l.Addr().(*net.TCPAddr).Port
-}
 
 // openPerm reports whether err is a refusal by the profile: EPERM.
 func isPerm(err error) bool { return errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES) }

@@ -12,11 +12,22 @@ import (
 // The tests start listeners from helpers and from the processes they run
 // inside a sandbox, none of which has a context of its own to give.
 
+// listen is net.Listen with a context that is never canceled.
+func listen(network, addr string) (net.Listener, error) {
+	var lc net.ListenConfig
+	return lc.Listen(context.Background(), network, addr)
+}
+
+// listenPacket is net.ListenPacket with a context that is never canceled.
+func listenPacket(network, addr string) (net.PacketConn, error) {
+	var lc net.ListenConfig
+	return lc.ListenPacket(context.Background(), network, addr)
+}
+
 // listenLocal listens on a free TCP port of the loopback, with a context that
 // is never canceled.
 func listenLocal() (net.Listener, error) {
-	var lc net.ListenConfig
-	return lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
+	return listen("tcp", "127.0.0.1:0")
 }
 
 // heldLocalAddr returns a loopback TCP address that nothing listens on, which
@@ -65,4 +76,74 @@ func heldLocalAddr(t *testing.T) string {
 		t.Fatalf("a connection to the held address %s: %v, want it refused", addr, err)
 	}
 	return addr
+}
+
+// lanIP returns an IPv4 address of this host that is neither loopback nor
+// link-local, or "" if it has none.
+func lanIP() string {
+	addrs, _ := net.InterfaceAddrs()
+	for _, a := range addrs {
+		if ip, ok := a.(*net.IPNet); ok && ip.IP.To4() != nil && !ip.IP.IsLoopback() && !ip.IP.IsLinkLocalUnicast() {
+			return ip.IP.String()
+		}
+	}
+	return ""
+}
+
+// lanAddr returns lanIP, and fails the test if the host has no such address.
+// The tests use it as an address of the host's own that is not loopback, and
+// as a target outside the sandbox that needs no internet. A host without one
+// can't run them, and the test says so rather than pass without them.
+func lanAddr(t testing.TB) string {
+	t.Helper()
+	ip := lanIP()
+	if ip == "" {
+		t.Fatal("this host has no IPv4 address but loopback and link-local ones, and the test needs one as a target outside the sandbox")
+	}
+	return ip
+}
+
+// udpResponder starts a UDP server on the host's LAN address that answers each
+// datagram with 12 bytes, the size of a DNS header, and returns its address. A
+// sandbox that gets an answer reached it.
+func udpResponder(t testing.TB) string {
+	t.Helper()
+	c, err := listenPacket("udp4", net.JoinHostPort(lanAddr(t), "0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	go func() {
+		var buf [512]byte
+		for {
+			_, from, err := c.ReadFrom(buf[:])
+			if err != nil {
+				return
+			}
+			_, _ = c.WriteTo(make([]byte, 12), from)
+		}
+	}()
+	return c.LocalAddr().String()
+}
+
+// listenAny starts a TCP listener on all addresses of the host, which a
+// connection to 127.0.0.1, ::1 and the LAN address each reach, that accepts
+// and closes. It returns the port.
+func listenAny(t testing.TB) int {
+	t.Helper()
+	l, err := listen("tcp", ":0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+	return l.Addr().(*net.TCPAddr).Port
 }
