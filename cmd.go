@@ -31,7 +31,10 @@ var ErrSurvivors = errors.New("sandbox: teardown could not confirm that no proce
 // call Start and Wait, as with an os/exec Cmd. It wraps one rather than
 // embedding it, since the options the backend is given name descriptor
 // numbers, and a caller that changed the descriptors or the path would break
-// the sandbox. A Cmd is for one use.
+// the sandbox. A Cmd is for one use. A Cmd dropped after Start, without Wait,
+// leaves its sandbox running until the command ends, ctx ends or this process
+// exits, as an os/exec Cmd's process is left. Its top process is then an
+// unreaped child, since only Wait reaps it.
 //
 // The sandbox runs in a process group of its own, inside the caller's
 // session, so a signal or a priority change aimed at its group reaches

@@ -519,7 +519,7 @@ func TestCommandLifeline(t *testing.T) {
 	pid := c.Pid()
 	// Only the lifeline's close can end it: bubblewrap and the parent are
 	// both running.
-	if err := c.run.lifeline.Close(); err != nil {
+	if err := c.run.lifeline.close(); err != nil {
 		t.Fatal(err)
 	}
 	if !gone(pid) {
@@ -702,7 +702,7 @@ func TestCmdOptions(t *testing.T) {
 		t.Errorf("process group = %d, %v, want its own, %d", pgid, err, bwrap)
 	}
 	pid := c.Pid()
-	if err := c.run.lifeline.Close(); err != nil {
+	if err := c.run.lifeline.close(); err != nil {
 		t.Fatal(err)
 	}
 	_ = c.Wait()

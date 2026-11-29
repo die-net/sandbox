@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -59,14 +60,15 @@ type run struct {
 	// gone: read its report and stood down, or made a teardown. A test waits for
 	// it, in place of a time that would hold some ticks of the watch.
 	watchActed atomic.Int64
-	// lifeline is the write end of the pipe the stage watches. Only this
-	// process holds it, and it is close-on-exec, so when this process goes,
-	// however it goes, the stage reads EOF and ends the command's group.
-	lifeline     *os.File
-	closeLife    sync.Once
-	sent         <-chan error
-	listeners    []net.Listener
-	reservedPort []net.Listener
+	// lifeline is the write end of the pipe the stage watches, which ends the
+	// sandbox when it closes.
+	lifeline *lifeline
+	// stopExitWatch ends the watch of the stage's exit that Start leaves
+	// armed, and waits for it.
+	stopExitWatch func()
+	sent          <-chan error
+	listeners     []net.Listener
+	reservedPort  []net.Listener
 	// keepOpen stops the close of the unstarted Cmd's sockets that ctx's end
 	// would make, and reports false if that close has begun.
 	keepOpen func() bool
@@ -266,11 +268,9 @@ func (c *Cmd) Pid() int {
 // stop closes the lifeline, which makes the stage end the command's group
 // with SIGKILL and exit.
 func (c *Cmd) stop() {
-	c.run.closeLife.Do(func() {
-		if c.run.lifeline != nil {
-			_ = c.run.lifeline.Close()
-		}
-	})
+	if c.run.lifeline != nil {
+		_ = c.run.lifeline.close()
+	}
 }
 
 // checkSandboxExec reports whether path is an executable file, as the sandbox
@@ -373,34 +373,44 @@ func (c *Cmd) Start() error {
 	}
 
 	// What the stage keeps is closed once it has them, and what this process
-	// keeps is closed on any failure below.
-	var parent, child []*os.File
+	// keeps, the lifeline and the status pipe's read end, is closed on any
+	// failure below.
+	var child []*os.File
+	var life *lifeline
+	var statR *os.File
 	defer func() {
 		for _, f := range child {
 			_ = f.Close()
 		}
 		if !ok {
-			for _, f := range parent {
-				_ = f.Close()
+			if life != nil {
+				_ = life.close()
+			}
+			if statR != nil {
+				_ = statR.Close()
 			}
 		}
 	}()
-	pipe := os.Pipe
-	lifeR, lifeW, err := pipe()
+	// The lifeline is set before the stage starts, so that ctx's Cancel,
+	// which may run as soon as it has, finds it.
+	var lifeR *os.File
+	lifeR, life, err = newLifeline()
 	if err != nil {
 		return err
 	}
-	child, parent = append(child, lifeR), append(parent, lifeW)
+	child, c.run.lifeline = append(child, lifeR), life
+	pipe := os.Pipe
 	setR, setW, err := pipe()
 	if err != nil {
 		return err
 	}
 	child = append(child, setR)
-	statR, statW, err := pipe()
+	var statW *os.File
+	statR, statW, err = pipe()
 	if err != nil {
 		return err
 	}
-	child, parent = append(child, statW), append(parent, statR)
+	child = append(child, statW)
 	// The settings wait in the pipe until the stage reads them, written from
 	// here in the background, since a profile may be longer than a pipe holds.
 	// If the stage never starts, closing its end ends the write.
@@ -450,7 +460,6 @@ func (c *Cmd) Start() error {
 	for _, f := range extra {
 		_ = f.Close()
 	}
-	c.run.lifeline = lifeW
 	// From here the sandbox may be running, so a failure ends it.
 	fail := func(err error, mayRun bool) error {
 		abortStart(c, cmd, mark, sent, mayRun)
@@ -471,12 +480,101 @@ func (c *Cmd) Start() error {
 		// the sandbox runs.
 		return fail(errors.New(reply.Error), false)
 	}
+	// When the stage exits, the watch closes the lifeline, so a Cmd dropped
+	// without Wait doesn't hold it until this process exits. Until then the
+	// watch holds the listeners, so the runtime doesn't close them and free
+	// their ports while the command runs. A stage that was killed, or gave up
+	// on members, may leave processes that a dropped Cmd's caller never ends,
+	// and the listeners are no longer held for those.
+	stopExitWatch, err := watchExit(cmd.Process.Pid, func() {
+		_ = life.close()
+		runtime.KeepAlive(listeners)
+	})
+	if err != nil {
+		return fail(err, true)
+	}
 	// The pipe stays open: the stage's last message comes on it.
 	c.run.cmd, c.run.group, c.run.sent, c.run.mark = cmd, reply.Group, sent, mark
 	c.run.status, c.run.statusDec = statR, dec
+	c.run.stopExitWatch = stopExitWatch
 	ok = true
-	parent = nil
 	return nil
+}
+
+// watchExit calls exited once the process pid, a child of this one that
+// hasn't been reaped, has exited, unless the function it returns is called
+// first. That function ends the watch and waits for it, at once. The watch is
+// a kqueue of its own with the process's NOTE_EXIT, which XNU reports at exit,
+// before the reap, and a user event that the function triggers to wake it.
+// It holds a thread while it waits: a kqueue can't be put in the runtime's
+// poller, since fcntl refuses it O_NONBLOCK (ENOTTY), and neither can a pipe
+// on macOS (newFile in os/file_unix.go). A process that has exited, or is
+// exiting, is one the registration doesn't find (ESRCH), and counts as gone
+// (TestWatchExitDarwin).
+func watchExit(pid int, exited func()) (stop func(), err error) {
+	if pid <= 0 {
+		return nil, fmt.Errorf("watch the stage: pid %d is no process", pid)
+	}
+	kq, err := unix.Kqueue()
+	if err != nil {
+		return nil, fmt.Errorf("watch the stage: %w", err)
+	}
+	// A kqueue isn't inherited across fork, but the flag costs nothing.
+	unix.CloseOnExec(kq)
+	const wake = 1
+	changes := []unix.Kevent_t{
+		{Ident: wake, Filter: unix.EVFILT_USER, Flags: unix.EV_ADD | unix.EV_CLEAR},
+		{Ident: uint64(pid), Filter: unix.EVFILT_PROC, Flags: unix.EV_ADD | unix.EV_ONESHOT, Fflags: unix.NOTE_EXIT},
+	}
+	if _, err := unix.Kevent(kq, changes, nil, nil); err != nil {
+		_ = unix.Close(kq)
+		if errors.Is(err, unix.ESRCH) {
+			exited()
+			return func() {}, nil
+		}
+		return nil, fmt.Errorf("watch the stage: %w", err)
+	}
+	// The kqueue is closed under mu, and stop triggers it only while it is
+	// open, so a trigger never reaches a descriptor that has since been given
+	// the same number.
+	var mu sync.Mutex
+	open := true
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		got := make([]unix.Kevent_t, 1)
+		var n int
+		var err error
+		for {
+			n, err = unix.Kevent(kq, nil, got, nil)
+			if !errors.Is(err, unix.EINTR) {
+				break
+			}
+		}
+		mu.Lock()
+		_ = unix.Close(kq)
+		open = false
+		mu.Unlock()
+		if err == nil && n == 1 && got[0].Filter == unix.EVFILT_PROC {
+			exited()
+		}
+	}()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			mu.Lock()
+			var err error
+			if open {
+				_, err = unix.Kevent(kq, []unix.Kevent_t{{Ident: wake, Filter: unix.EVFILT_USER, Fflags: unix.NOTE_TRIGGER}}, nil, nil)
+			}
+			mu.Unlock()
+			// A trigger that failed wakes nothing, and the watch then ends
+			// with the process, so this doesn't wait for it.
+			if err == nil {
+				<-done
+			}
+		})
+	}, nil
 }
 
 // abortStart ends a sandbox that Start could not finish: it closes the
@@ -561,6 +659,7 @@ func (c *Cmd) Wait() error {
 	stopWatch := c.watchStage()
 	err := c.run.cmd.Wait()
 	stopWatch()
+	c.run.stopExitWatch()
 	// The stage ends the sandbox when the command does, and says so when a scan
 	// proved it empty, which nothing can undo: nothing under the profile can
 	// start again. If it did not, because it was killed or could not prove it,

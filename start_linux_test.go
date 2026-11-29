@@ -231,6 +231,85 @@ func TestWatchExit(t *testing.T) {
 	}
 }
 
+// sigkilled reports whether the process pid, a child of this one that hasn't
+// been reaped, has exited or has a SIGKILL pending. kill returns once the
+// signal is pending, and for a fatal signal the kernel marks it pending on
+// every thread before it returns (complete_signal in kernel/signal.c), so this
+// sees a kill that was sent before it was called, whether or not the process
+// has died of it yet.
+func sigkilled(pid int) (bool, error) {
+	status, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/status")
+	if err != nil {
+		return false, err
+	}
+	const sigkill = uint64(1) << (unix.SIGKILL - 1)
+	for line := range strings.Lines(string(status)) {
+		k, v, _ := strings.Cut(strings.TrimSpace(line), ":")
+		v = strings.TrimSpace(v)
+		switch k {
+		case "State":
+			if strings.HasPrefix(v, "Z") || strings.HasPrefix(v, "X") {
+				return true, nil
+			}
+		case "SigPnd", "ShdPnd":
+			mask, err := strconv.ParseUint(v, 16, 64)
+			if err != nil {
+				return false, fmt.Errorf("%s of %d: %w", k, pid, err)
+			}
+			if mask&sigkill != 0 {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// Once Start has returned, the watch of bubblewrap's exit only closes the
+// lifeline. Its kill of bubblewrap's process group is for Start alone, since
+// from then on Wait may reap bubblewrap and the group's number may be
+// another's. A process of the test's own, put in bubblewrap's group, outlives
+// the sandbox once the watch has fired, which nobody but the watch can have
+// done while nothing waits for the Cmd.
+func TestExitWatchKillsNothingAfterStart(t *testing.T) {
+	t.Parallel()
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inW.Close()
+	c, err := Command(t.Context(), Spec{Home: t.TempDir(), Command: []string{"/bin/cat"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Stdin = inR
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	_ = inR.Close()
+	sleeper := exec.CommandContext(t.Context(), "/bin/sleep", "1000")
+	sleeper.SysProcAttr = &unix.SysProcAttr{Setpgid: true, Pgid: c.run.cmd.Process.Pid}
+	if err := sleeper.Start(); err != nil {
+		_ = c.Wait()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sleeper.Process.Kill(); _ = sleeper.Wait() })
+	// cat exits once its input closes, and the sandbox with it.
+	_ = inW.Close()
+	select {
+	case <-c.run.lifeline.closed:
+	case <-time.After(10 * time.Second):
+		t.Error("the watch never closed the lifeline")
+	}
+	// The watch kills before it closes the lifeline, so a kill would have been
+	// sent by now, though the sleeper may not have died of it yet.
+	if killed, err := sigkilled(sleeper.Process.Pid); err != nil || killed {
+		t.Errorf("the sleeper in bubblewrap's group was killed (%v, %v) once the watch fired after Start", killed, err)
+	}
+	if err := c.Wait(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A command that ends its sandbox the moment it starts, here with kill(0),
 // which reaches bubblewrap in the sandbox's process group, doesn't fail Start:
 // the reaper said setup was done before the start, and the end of the socket

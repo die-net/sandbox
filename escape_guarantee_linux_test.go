@@ -1405,6 +1405,10 @@ func escParentMode(args []string) int {
 		return 1
 	}
 	fmt.Println("pid", c.Pid())
+	// Nothing refers to c from here, as in a caller that never waits, and a
+	// collection then must not end the sandbox. It once did, before the
+	// command printed its first line (TestAPIDroppedCmdKeepsRunning).
+	collectGarbage()
 	time.Sleep(time.Minute)
 	return 0
 }
@@ -2062,7 +2066,7 @@ func TestEscapeStartRefusesLayouts(t *testing.T) {
 			c.Env = testEnv()
 			err = c.Start()
 			if err == nil {
-				_ = c.run.lifeline.Close()
+				_ = c.run.lifeline.close()
 				_ = c.Wait()
 				t.Fatal("Start succeeded")
 			}
@@ -2107,12 +2111,12 @@ func TestEscapeSwappedBetweenCommandAndStart(t *testing.T) {
 				if err != nil {
 					return
 				}
-				_ = c.run.lifeline.Close()
+				_ = c.run.lifeline.close()
 				_ = c.Wait()
 				return
 			}
 			if err == nil {
-				_ = c.run.lifeline.Close()
+				_ = c.run.lifeline.close()
 				_ = c.Wait()
 				t.Fatalf("Start followed a %s that became a link", which)
 			}
@@ -2159,7 +2163,7 @@ func TestEscapePlantedLink(t *testing.T) {
 			}
 			c.Env = testEnv()
 			if err := c.Start(); err == nil {
-				_ = c.run.lifeline.Close()
+				_ = c.run.lifeline.close()
 				_ = c.Wait()
 				t.Fatal("Start accepted the planted link")
 			}
@@ -2273,7 +2277,7 @@ func TestEscapeOptionsNotInArgv(t *testing.T) {
 	if err := c.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = c.run.lifeline.Close(); _ = c.Wait() }()
+	defer func() { _ = c.run.lifeline.close(); _ = c.Wait() }()
 	read1 := func(pid int, file string) string {
 		b, _ := readFile("/proc/" + strconv.Itoa(pid) + "/" + file)
 		return string(b)
