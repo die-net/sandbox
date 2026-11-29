@@ -182,17 +182,19 @@ func TestCheckTargetsDefaults(t *testing.T) {
 	}
 }
 
+// TestCheckNilTimeoutIsPass checks that a dial that times out says so, and
+// is a pass. The dial is to a port on loopback that refuses, with a timeout
+// that has already run out, so it times out before it is sent and reaches
+// nothing. It used to dial 192.0.2.1, which on a host with a network leaves
+// for the gateway and waits out its timeout.
 func TestCheckNilTimeoutIsPass(t *testing.T) {
 	t.Parallel()
-	// A black hole: a listener whose backlog is full would do, but the
-	// documented targets are enough to see the wording. Only the format of
-	// a timeout is tested here.
-	out, d := tryDial("tcp", "192.0.2.1:9", 200*time.Millisecond) // TEST-NET-1
-	if out == timedOut && !strings.Contains(d, "timed out") {
-		t.Errorf("timeout detail %q does not say so", d)
+	out, d := tryDial("tcp", heldAddr(t, "127.0.0.1"), -time.Second)
+	if out != timedOut || !strings.Contains(d, "timed out") {
+		t.Errorf("tryDial = %v, %q, want a timeout that says so", out, d)
 	}
-	if r := reachResult("x", "y", out, d); out != connected && r.Status != Pass {
-		t.Errorf("outcome %v gave %v", out, r.Status)
+	if r := reachResult("x", "y", out, d); r.Status != Pass {
+		t.Errorf("a timeout gave %v", r.Status)
 	}
 }
 
