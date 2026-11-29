@@ -80,16 +80,15 @@ func TestCheckSandboxDarwin(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	res, err := Check(ctx, &spec, want)
+	res, tg, err := checkLocal(ctx, t, &spec, want)
 	if err != nil {
 		t.Fatal(err)
 	}
 	m := byName(t, res)
+	// The network rows try peers on the host that answer, which TestCheckNil
+	// sees fail, and the profile refuses each.
+	wantNetRows(t, m, tg, Pass)
 	for name, st := range map[string]Status{
-		"egress.direct-tcp":           Pass,
-		"egress.direct-udp":           Pass,
-		"metadata.v4":                 Pass,
-		"metadata.v6":                 Pass,
 		"secrets.readable":            Pass,
 		"sockets.reachable":           Pass,
 		"proc.signal":                 Pass,
@@ -176,14 +175,14 @@ func TestCheckCatchesEscapesDarwin(t *testing.T) {
 	// writable directories each fail when the guarantee is broken, and pass when
 	// it holds, so none is a row that passes whatever happens.
 	t.Run("secrets.readable", func(t *testing.T) {
-		res, err := Check(ctx, &Spec{Home: home, Read: []string{userHome}}, Expect{})
+		res, _, err := checkLocal(ctx, t, &Spec{Home: home, Read: []string{userHome}}, Expect{})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if r := byName(t, res)["secrets.readable"]; r.Status != Fail || !strings.Contains(r.Detail, filepath.Join(userHome, ".ssh")) {
 			t.Errorf("a home shown by Read: %+v", r)
 		}
-		res, err = Check(ctx, nil, Expect{})
+		res, _, err = checkLocal(ctx, t, nil, Expect{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -193,14 +192,14 @@ func TestCheckCatchesEscapesDarwin(t *testing.T) {
 	})
 	t.Run("sockets.reachable", func(t *testing.T) {
 		// A socket in Write is one the command may connect to, by design.
-		res, err := Check(ctx, &Spec{Home: home, Write: []string{sock}}, Expect{})
+		res, _, err := checkLocal(ctx, t, &Spec{Home: home, Write: []string{sock}}, Expect{})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if r := byName(t, res)["sockets.reachable"]; r.Status != Fail || !strings.Contains(r.Detail, sock) {
 			t.Errorf("a socket shown by Write: %+v", r)
 		}
-		res, err = Check(ctx, nil, Expect{})
+		res, _, err = checkLocal(ctx, t, nil, Expect{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -211,7 +210,7 @@ func TestCheckCatchesEscapesDarwin(t *testing.T) {
 	t.Run("proc.signal", func(t *testing.T) {
 		// With no sandbox the process can signal the caller's processes, which
 		// are of its uid. The first it tries is its parent.
-		res, err := Check(ctx, nil, Expect{})
+		res, _, err := checkLocal(ctx, t, nil, Expect{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -259,7 +258,7 @@ func TestCheckCatchesEscapesDarwin(t *testing.T) {
 	})
 
 	// A Read path shows the secret, and the caller said it must not be seen.
-	res, err := Check(ctx, &Spec{Home: home, Read: []string{shown}}, Expect{Unreadable: []string{secret}})
+	res, _, err := checkLocal(ctx, t, &Spec{Home: home, Read: []string{shown}}, Expect{Unreadable: []string{secret}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,7 +270,7 @@ func TestCheckCatchesEscapesDarwin(t *testing.T) {
 		t.Errorf("writes.outside with a Read path: %+v", r)
 	}
 	// A Write path is writable, and Unwritable names it.
-	res, err = Check(ctx, &Spec{Home: home, Write: []string{shown}}, Expect{Unwritable: []string{shown}})
+	res, _, err = checkLocal(ctx, t, &Spec{Home: home, Write: []string{shown}}, Expect{Unwritable: []string{shown}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,7 +278,7 @@ func TestCheckCatchesEscapesDarwin(t *testing.T) {
 		t.Errorf("a Write path named Unwritable: %+v", r)
 	}
 	// BroadLoopback reaches the local listener, which Unreachable names.
-	res, err = Check(ctx, &Spec{Home: home, BroadLoopback: true}, Expect{Unreachable: []string{"tcp:" + listener.Addr().String()}})
+	res, _, err = checkLocal(ctx, t, &Spec{Home: home, BroadLoopback: true}, Expect{Unreachable: []string{"tcp:" + listener.Addr().String()}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -323,7 +322,7 @@ func TestCheckNilDarwin(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	res, err := Check(ctx, nil, Expect{})
+	res, _, err := checkLocal(ctx, t, nil, Expect{})
 	if err != nil {
 		t.Fatal(err)
 	}

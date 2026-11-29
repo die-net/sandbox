@@ -120,11 +120,13 @@ func TestCheckVM(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	res, err := Check(ctx, nil, Expect{})
+	res, tg, err := checkLocal(ctx, t, nil, Expect{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	m := byName(t, res)
+	// The network rows reach the peers the test holds on the host.
+	wantNetRows(t, m, tg, Fail)
 	// These attempts work on any ordinary Linux user.
 	// proc.trace is refused where Yama restricts ptrace to descendants
 	// (ptrace_scope 1, Ubuntu's and some Proxmox hosts' default), or a
